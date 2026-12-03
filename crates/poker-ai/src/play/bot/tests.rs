@@ -278,6 +278,7 @@ fn resolve_bot(turn: bool, flop: bool, continuations: Vec<f64>) -> Bot {
             search_continuations: 4,
             search_bias: 5.0,
             search_searcher_chooses: true,
+            search_debug: false,
             seed: 42,
         },
     )
