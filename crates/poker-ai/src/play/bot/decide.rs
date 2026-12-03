@@ -90,9 +90,14 @@ impl Bot {
             bias: self.cfg.search_bias,
             searcher_chooses: self.cfg.search_searcher_chooses,
             seed,
+            debug: self.cfg.search_debug,
             ..Default::default()
         };
         let result = search(&input, &self.policy, &cfg);
+        if let Some(report) = &result.report {
+            let cards = |cs: &[u8]| cs.iter().map(|&c| crate::play::cards::card_str(c)).collect::<Vec<_>>().join("");
+            eprintln!("--- search: hole {} board {}\n{report}", cards(&hs.my_hole), cards(board));
+        }
 
         let moves = self.abstract_moves(hs, parsed, &acts, parsed.last_bet_size > 0);
         let played = self.play_distribution(&result.hero);

@@ -210,6 +210,8 @@ pub struct BotConfig {
     pub search_continuations: usize,
     pub search_bias: f64,
     pub search_searcher_chooses: bool,
+    /// Print each search's root account (`SearchConfig::debug`) to stderr.
+    pub search_debug: bool,
     /// Seed for the agent's action sampling and bet-mapping randomization.
     pub seed: u64,
 }
@@ -235,6 +237,7 @@ impl Default for BotConfig {
             search_continuations: crate::resolving::depth_limited::CONTINUATIONS,
             search_bias: 5.0,
             search_searcher_chooses: true,
+            search_debug: false,
             seed: 1,
         }
     }

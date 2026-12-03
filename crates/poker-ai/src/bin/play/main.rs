@@ -100,7 +100,7 @@ const BOT_FLAGS: &[&str] = &[
     "data", "policy", "stack-bb", "cap", "no-resolve", "resolve-turn", "no-resolve-turn", "resolve-flop", "no-resolve-flop",
     "turn-full-river", "runout-sample", "no-continual", "iters", "turn-iters", "river-cap",
     "continuations", "purify", "opp-range-floor", "search", "no-search", "search-iters", "search-k", "search-bias",
-    "search-opp-only", "seed",
+    "search-opp-only", "search-debug", "seed",
 ];
 
 /// `--cap=N` or `--cap=P,F,T,R` (default 3).  Unlike [`flag`], a value that
@@ -260,6 +260,7 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
         search_continuations: strict_flag(args, "search-k").unwrap_or(4usize).clamp(1, 4),
         search_bias: strict_flag(args, "search-bias").unwrap_or(5.0),
         search_searcher_chooses: !args.iter().any(|a| a == "--search-opp-only"),
+        search_debug: args.iter().any(|a| a == "--search-debug"),
         seed: flag(args, "seed").unwrap_or(1),
     };
 

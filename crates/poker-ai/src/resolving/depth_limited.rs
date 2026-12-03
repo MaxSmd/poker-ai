@@ -102,6 +102,10 @@ pub struct SearchConfig {
     /// lets it "plan" to keep raising, which makes aggression now look better.
     pub searcher_chooses: bool,
     pub seed: u64,
+    /// Fill [`SearchResult::report`]: the root action values for our hand and
+    /// the opponent's replies next to the blueprint's — to see *why* a search
+    /// chose what it did.
+    pub debug: bool,
 }
 
 impl Default for SearchConfig {
@@ -114,6 +118,7 @@ impl Default for SearchConfig {
             warm: 1.0,
             searcher_chooses: true,
             seed: 1,
+            debug: false,
         }
     }
 }
@@ -145,6 +150,8 @@ pub struct SearchResult {
     /// Every trained decision strategy, keyed like the explicit `Subgame`
     /// oracle (`subgame_info_key` with the in-search action path).
     pub strategy: HashMap<u64, Vec<f64>>,
+    /// With [`SearchConfig::debug`]: a human-readable account of the root.
+    pub report: Option<String>,
 }
 
 enum Kind {
@@ -173,6 +180,12 @@ struct Search<'a, P: ContinuationPolicy> {
     rng: u64,
     /// The searching player's seat.
     hero: usize,
+    /// Debug only: our actual hand, both ranges, and the running
+    /// iteration-weighted sum of each root action's value for that hand.
+    hero_hand: usize,
+    ranges: [Vec<f64>; 2],
+    root_ev: Vec<f64>,
+    root_ev_w: f64,
 }
 
 /// Run the search and return the searcher's root strategy.
@@ -189,6 +202,10 @@ pub fn search<P: ContinuationPolicy>(root: &SearchRoot<'_>, policy: &P, cfg: &Se
         big_blind: root.game.big_blind_chips() as f64,
         rng: cfg.seed | 1,
         hero,
+        hero_hand: combo_index(root.hero_hole[0], root.hero_hole[1]),
+        ranges: [root.ranges[0].probs.clone(), root.ranges[1].probs.clone()],
+        root_ev: Vec::new(),
+        root_ev_w: 0.0,
     };
     let street = root.root.street;
     s.build(root.root.clone(), root.street_raises, root.history.clone(), Vec::new(), street);
@@ -336,6 +353,13 @@ impl<P: ContinuationPolicy> Search<'_, P> {
                 let sigma = self.current(at, width);
                 if player == p {
                     let values: Vec<f64> = children.iter().map(|&c| self.walk(c, p, hands, w)).collect();
+                    if self.cfg.debug && id == 0 && hands[p] == self.hero_hand {
+                        self.root_ev.resize(width, 0.0);
+                        for (e, x) in self.root_ev.iter_mut().zip(&values) {
+                            *e += w * x;
+                        }
+                        self.root_ev_w += w;
+                    }
                     let v: f64 = sigma.iter().zip(&values).map(|(s, x)| s * x).sum();
                     for (r, x) in self.regrets[at..at + width].iter_mut().zip(&values) {
                         *r += w * (x - v);
@@ -467,7 +491,81 @@ impl<P: ContinuationPolicy> Search<'_, P> {
         let root_strategies: Vec<Option<Vec<f64>>> = (0..NUM_COMBOS).map(|h| avg(offset + h * width, *width)).collect();
         let mine = combo_index(hero_hole[0], hero_hole[1]);
         let hero_strategy = root_strategies[mine].clone().unwrap_or_else(|| vec![1.0 / *width as f64; *width]);
-        SearchResult { hero: hero_strategy, root_strategies, strategy }
+        let report = self.cfg.debug.then(|| self.report(&hero_strategy, &root_strategies));
+        SearchResult { hero: hero_strategy, root_strategies, strategy, report }
+    }
+
+    /// The blueprint's strategy at decision `node` for `hand`.
+    fn blueprint_at(&self, node: &Kind, hand: usize) -> Vec<f64> {
+        let Kind::Decision { player, actions, history, .. } = node else { unreachable!() };
+        let visible: Vec<u8> = self.board5.iter().copied().filter(|&c| c != NO_CARD).collect();
+        let key = self.game.key_for(*player, combo_cards(hand), &visible, history);
+        self.policy.probs(key, actions)
+    }
+
+    /// Range-weighted average of `per_hand` over `player`'s range.
+    fn range_average(&self, player: usize, width: usize, per_hand: impl Fn(usize) -> Option<Vec<f64>>) -> Vec<f64> {
+        let mut out = vec![0.0; width];
+        let mut total = 0.0;
+        for (h, &r) in self.ranges[player].iter().enumerate() {
+            if r <= 0.0 {
+                continue;
+            }
+            if let Some(s) = per_hand(h) {
+                for (o, x) in out.iter_mut().zip(&s) {
+                    *o += r * x;
+                }
+                total += r;
+            }
+        }
+        out.iter().map(|x| x / total.max(f64::MIN_POSITIVE)).collect()
+    }
+
+    /// The `debug` account: for our hand, each root action's value with the
+    /// search's and the blueprint's probability; then, after each of our root
+    /// actions the opponent answers, the opponent's range-averaged reply in
+    /// the search next to the blueprint's.  If the search bets because the
+    /// opponent folds more than the blueprint does, it shows here.
+    fn report(&self, hero: &[f64], root_strategies: &[Option<Vec<f64>>]) -> String {
+        use std::fmt::Write;
+        let fmt = |v: &[f64]| v.iter().map(|x| format!("{:5.2}", x)).collect::<Vec<_>>().join(" ");
+        let Kind::Decision { width, children, actions, .. } = &self.nodes[0].kind else { unreachable!() };
+        let mut out = String::new();
+        let bp = self.blueprint_at(&self.nodes[0].kind, self.hero_hand);
+        let ev: Vec<f64> = self.root_ev.iter().map(|x| x / self.root_ev_w.max(f64::MIN_POSITIVE)).collect();
+        let _ = writeln!(out, "search root: our hand, per action (EV in bb):");
+        for (a, act) in actions.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "  {:<14} search {:4.2}  blueprint {:4.2}  EV {:+8.2}",
+                format!("{act:?}"),
+                hero[a],
+                bp[a],
+                ev.get(a).copied().unwrap_or(f64::NAN)
+            );
+        }
+        let ours = self.range_average(self.hero, *width, |h| root_strategies[h].clone());
+        let ours_bp = self.range_average(self.hero, *width, |h| Some(self.blueprint_at(&self.nodes[0].kind, h)));
+        let _ = writeln!(out, "  our whole range:  search [{}]  blueprint [{}]", fmt(&ours), fmt(&ours_bp));
+        for (a, &c) in children.iter().enumerate() {
+            let node = &self.nodes[c].kind;
+            let Kind::Decision { player, width, offset, actions: replies, .. } = node else { continue };
+            if *player == self.hero {
+                continue;
+            }
+            let avg = |h: usize| -> Option<Vec<f64>> {
+                let s = &self.strat[offset + h * width..offset + (h + 1) * width];
+                let t: f64 = s.iter().sum();
+                (t > 0.0).then(|| s.iter().map(|x| x / t).collect())
+            };
+            let search = self.range_average(*player, *width, avg);
+            let blueprint = self.range_average(*player, *width, |h| Some(self.blueprint_at(node, h)));
+            let labels: Vec<String> = replies.iter().map(|r| format!("{r:?}")).collect();
+            let _ = writeln!(out, "  after our {:?}, opponent [{}]:", actions[a], labels.join(" "));
+            let _ = writeln!(out, "    search    [{}]", fmt(&search));
+            let _ = writeln!(out, "    blueprint [{}]", fmt(&blueprint));
+        }
+        out
     }
 }
 
@@ -725,6 +823,36 @@ mod tests {
         for s in res.root_strategies.iter().flatten() {
             assert!((s.iter().sum::<f64>() - 1.0).abs() < 1e-9);
         }
+        assert!(res.report.is_none(), "no report unless asked");
+    }
+
+    /// The debug report names every root action with a finite value for our
+    /// hand, and shows the opponent's reply next to the blueprint's after
+    /// each root action that the opponent answers.
+    #[test]
+    fn debug_report_shows_root_values_and_opponent_replies() {
+        let board = [make_card(12, 0), make_card(11, 1), make_card(7, 2), NO_CARD, NO_CARD];
+        let root = public_root(board, 400, 1);
+        let game = BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(2);
+        let mut ranges = [BeliefState::uniform(), BeliefState::uniform()];
+        for r in &mut ranges {
+            r.remove_board(&board[..3]);
+        }
+        let hero_hole = [make_card(10, 3), make_card(10, 2)];
+        let width = game.capped_actions(&root, 0).len();
+        let input = SearchRoot { game: &game, root, street_raises: 0, history: Vec::new(), ranges, hero_hole };
+        let cfg = SearchConfig { iterations: 200, debug: true, ..Default::default() };
+        let report = search(&input, &Uniform, &cfg).report.expect("asked for a report");
+        let action_lines: Vec<&str> = report.lines().filter(|l| l.contains(" EV ")).collect();
+        assert_eq!(action_lines.len(), width, "one line per root action:\n{report}");
+        for l in &action_lines {
+            let ev: f64 = l.rsplit("EV").next().unwrap().trim().parse().expect("a number");
+            assert!(ev.is_finite(), "{l}");
+        }
+        // Every root action leads to an opponent decision here (none ends the
+        // round at once except a check… which the opponent also answers).
+        assert!(report.matches("after our").count() >= width - 1, "{report}");
+        assert_eq!(report.matches("    search    [").count(), report.matches("after our").count());
     }
 
     /// Warm start: with no iterations, every in-range hand plays exactly the
@@ -776,6 +904,10 @@ mod tests {
             big_blind: 2.0,
             rng: 1,
             hero,
+            hero_hand: combo_index(hero_hole[0], hero_hole[1]),
+            ranges: [input.ranges[0].probs.clone(), input.ranges[1].probs.clone()],
+            root_ev: Vec::new(),
+            root_ev_w: 0.0,
         };
         s.build(input.root.clone(), 0, Vec::new(), Vec::new(), 1);
         s.regrets = vec![0.0; s.size()];
