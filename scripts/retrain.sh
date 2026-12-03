@@ -23,8 +23,11 @@
 # its own directory; nothing else in data/ is touched.  Each step is skipped
 # if its output exists, and training resumes from its checkpoint, so
 # re-running after an interruption continues where it stopped.  The
-# checkpoint is kept (KEEP_CKPT=1), so training can be extended later with a
-# larger ITERS instead of starting over.
+# checkpoint is kept (KEEP_CKPT=1), so training can be extended later by
+# re-running with a larger ITERS: $DIR/trained_iters records how far the
+# blueprint got, and extending it first moves the old chart, hand log and
+# match log aside (suffixed with that count), so all three are redone
+# against the longer-trained blueprint.
 #
 #   1. cluster  buckets, OCHS river                       ~5-8 h
 #   2. train    10B iterations, 32 threads                ~1.5-2 days
@@ -61,30 +64,56 @@ if [ ! -f "$DIR/river_buckets.bin" ]; then
         || { step "cluster FAILED — see $DIR/cluster.log"; exit 1; }
 fi
 
-if [ ! -f "$DIR/blueprint_holdem.bin" ]; then
+# How many iterations the current blueprint has.  A directory trained
+# before trained_iters existed falls back to the last finished run's header.
+CKPT="$DIR/blueprint_holdem_soa.ckpt"
+if [ -f "$DIR/trained_iters" ]; then
+    DONE=$(cat "$DIR/trained_iters")
+elif [ -f "$DIR/blueprint_holdem.bin" ]; then
+    DONE=$(grep -oE 'SoA store\): [0-9]+ iters' "$DIR/train.log" 2>/dev/null \
+        | tail -1 | grep -oE '[0-9]+')
+    DONE=${DONE:-0}
+else
+    DONE=0
+fi
+
+if [ ! -f "$DIR/blueprint_holdem.bin" ] || [ "$DONE" -lt "$ITERS" ]; then
+    if [ "$DONE" -gt 0 ]; then
+        # Extending: without the checkpoint `--resume` would silently start
+        # over from iteration 0 and overwrite the blueprint.
+        [ -f "$CKPT" ] || { step "cannot extend $DONE -> $ITERS: $CKPT was deleted"; exit 1; }
+        for f in chart.txt hands_10k.jsonl slumbot_10k.log; do
+            [ -f "$DIR/$f" ] && mv "$DIR/$f" "$DIR/${f%.*}.$DONE.${f##*.}"
+        done
+    fi
     step "train $ITERS iterations, caps $CAPS, $TRAIN_FLAGS"
     # shellcheck disable=SC2086  # TRAIN_FLAGS is a word list
     nice -n 19 "$BIN/train" blueprint "$ITERS" 200 1 --cap="$CAPS" --soa --atomic="$THREADS" \
         $TRAIN_FLAGS --chunk=50000000 --resume --data="$DIR" >> "$DIR/train.log" 2>&1 \
         || { step "train FAILED — see $DIR/train.log"; exit 1; }
+    echo "$ITERS" > "$DIR/trained_iters"; DONE=$ITERS
     # The checkpoint is as large as the table and only needed to resume or
     # to extend the run.
-    [ "$KEEP_CKPT" = 1 ] || rm -f "$DIR/blueprint_holdem_soa.ckpt"
+    [ "$KEEP_CKPT" = 1 ] || rm -f "$CKPT"
 fi
 
 if [ ! -f "$DIR/chart.txt" ]; then
     step "preflop chart -> $DIR/chart.txt"
-    "$BIN/play" chart --cap="$CAPS" --data="$DIR" > "$DIR/chart.txt" 2>&1
+    # Via a temp file, so a failure is retried next run rather than kept.
+    "$BIN/play" chart --cap="$CAPS" --data="$DIR" > "$DIR/chart.tmp" 2>&1 \
+        && mv "$DIR/chart.tmp" "$DIR/chart.txt" \
+        || { step "chart FAILED — see $DIR/chart.tmp"; exit 1; }
 fi
 
 if [ ! -f "$DIR/hands_10k.jsonl" ] || [ "$(wc -l < "$DIR/hands_10k.jsonl")" -lt 10000 ]; then
     step "slumbot 10000 hands"
     nice -n 19 "$BIN/play" slumbot 10000 --cap="$CAPS" --data="$DIR" \
-        --log-hands="$DIR/hands_10k.jsonl" > "$DIR/slumbot_10k.log" 2>&1
+        --log-hands="$DIR/hands_10k.jsonl" > "$DIR/slumbot_10k.log" 2>&1 \
+        || { step "match FAILED — see $DIR/slumbot_10k.log"; exit 1; }
 fi
 
 {
-    echo "Blueprint caps $CAPS, buckets $BUCKETS, $ITERS iterations, $TRAIN_FLAGS ($DIR)"
+    echo "Blueprint caps $CAPS, buckets $BUCKETS, $DONE iterations, $TRAIN_FLAGS ($DIR)"
     grep -E "info sets|Saved" "$DIR/train.log" | tail -2
     echo
     echo "Slumbot, 10k hands (bp_3321, same play config: luck-adjusted -7.3 ± 28.1 bb/100):"
