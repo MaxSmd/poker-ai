@@ -25,12 +25,14 @@ fn parse_caps(args: &[String]) -> RaiseCaps {
     strict_flag(args, "cap").unwrap_or(RaiseCaps::uniform(1))
 }
 
-/// The solver stack's name in the run header and W&B config.
-fn base_label(baseline: bool) -> &'static str {
-    if baseline {
-        "DCFR+baseline"
-    } else {
-        "DCFR"
+/// The solver stack's name in the run header and W&B config, read from the
+/// solver itself so a resumed run reports the checkpoint's configuration
+/// rather than the command line's.
+fn solver_label(variant: Variant, baseline: bool) -> String {
+    let base = if baseline { "+baseline" } else { "" };
+    match variant {
+        Variant::Dcfr(d) => format!("DCFR{base}({d})"),
+        Variant::Vanilla => format!("CFR{base}"),
     }
 }
 
@@ -47,14 +49,17 @@ fn warn_if_baseline_differs(requested: bool, checkpoint: bool) {
     }
 }
 
-/// `--discount=α,β,γ`, default DCFR's (1.5, 0, 2).  A value that does not
-/// parse exits rather than silently training the default.
-fn parse_discount(args: &[String]) -> Discount {
-    strict_flag(args, "discount").unwrap_or(Discount::RECOMMENDED)
+/// `--discount=α,β,γ`, `None` when the flag is absent (a fresh run then uses
+/// DCFR's (1.5, 0, 2)).  A value that does not parse exits rather than
+/// silently training the default.
+fn parse_discount(args: &[String]) -> Option<Discount> {
+    strict_flag(args, "discount")
 }
 
-/// The same for the schedule: a resumed run keeps the checkpoint's.
-fn warn_if_discount_differs(requested: Discount, checkpoint: Variant) {
+/// The same for the schedule: a resumed run keeps the checkpoint's.  Only a
+/// `--discount` actually given can disagree with it.
+fn warn_if_discount_differs(requested: Option<Discount>, checkpoint: Variant) {
+    let Some(requested) = requested else { return };
     let same = match checkpoint {
         Variant::Dcfr(d) => d.to_string() == requested.to_string(),
         Variant::Vanilla => false,
@@ -157,23 +162,10 @@ pub fn run_blueprint(args: &[String]) {
     let baseline = !flag("--no-baseline");
     let discount = parse_discount(args);
 
-    let mut features =
-        vec![format!("{}({discount})", base_label(baseline)), format!("cap={cap}")];
-    if optimistic {
-        features.push("optimistic".into());
-    }
-    if let Some(b) = parallel_batch {
-        features.push(format!("parallel(batch={b})"));
-    }
-    let feat = features.join("+");
-
     let dir = data_dir(args);
     std::fs::create_dir_all(&dir).expect("create data directory");
     let ckpt_path = dir.join("blueprint_holdem.ckpt");
 
-    println!(
-        "Training heads-up NLHE blueprint: {iters} iters, {stack_bb}bb stacks, seed {seed} [{feat}]"
-    );
     let solver = if resume && ckpt_path.exists() {
         let game = load_blueprint_game(&dir, stack, cap, true);
         let s = Mccfr::load_checkpoint(&ckpt_path, game).expect("load checkpoint");
@@ -183,6 +175,7 @@ pub fn run_blueprint(args: &[String]) {
         s
     } else {
         let game = load_blueprint_game(&dir, stack, cap, true);
+        let discount = discount.unwrap_or(Discount::RECOMMENDED);
         let mut s = Mccfr::with_seed(game, Variant::Dcfr(discount), seed);
         if baseline {
             s = s.with_baseline();
@@ -193,6 +186,20 @@ pub fn run_blueprint(args: &[String]) {
         }
         s
     };
+
+    // From the solver, not the flags: a resumed run keeps the checkpoint's.
+    let mut features =
+        vec![solver_label(solver.variant(), solver.uses_baseline()), format!("cap={cap}")];
+    if optimistic {
+        features.push("optimistic".into());
+    }
+    if let Some(b) = parallel_batch {
+        features.push(format!("parallel(batch={b})"));
+    }
+    let feat = features.join("+");
+    println!(
+        "Training heads-up NLHE blueprint: {iters} iters, {stack_bb}bb stacks, seed {seed} [{feat}]"
+    );
 
     emit_metric(
         "wandb-config",
@@ -259,15 +266,11 @@ pub fn run_blueprint_soa(args: &[String]) {
     let discount = parse_discount(args);
 
     let mode = SoaMode::from_flags(atomic_threads, parallel_batch);
-    let feat = format!("{}({discount})+cap={cap}+soa+{}", base_label(baseline), mode.label());
 
     let dir = data_dir(args);
     std::fs::create_dir_all(&dir).expect("create data directory");
     let ckpt_path = dir.join("blueprint_holdem_soa.ckpt");
 
-    println!(
-        "Training heads-up NLHE blueprint (SoA store): {iters} iters, {stack_bb}bb stacks, seed {seed} [{feat}]"
-    );
     let solver = if resume && ckpt_path.exists() {
         let game = load_blueprint_game(&dir, stack, cap, true).with_indexing();
         let s = SoaMccfr::load_checkpoint(&ckpt_path, game).unwrap_or_else(|e| {
@@ -282,6 +285,7 @@ pub fn run_blueprint_soa(args: &[String]) {
         s
     } else {
         let game = load_blueprint_game(&dir, stack, cap, true).with_indexing();
+        let discount = discount.unwrap_or(Discount::RECOMMENDED);
         let s = SoaMccfr::with_seed(game, Variant::Dcfr(discount), seed);
         if baseline {
             s.with_baseline()
@@ -289,6 +293,15 @@ pub fn run_blueprint_soa(args: &[String]) {
             s
         }
     };
+    // From the solver, not the flags: a resumed run keeps the checkpoint's.
+    let feat = format!(
+        "{}+cap={cap}+soa+{}",
+        solver_label(solver.variant(), solver.uses_baseline()),
+        mode.label()
+    );
+    println!(
+        "Training heads-up NLHE blueprint (SoA store): {iters} iters, {stack_bb}bb stacks, seed {seed} [{feat}]"
+    );
     println!(
         "Flat table: {} info sets, {} bytes/info set (vs ~350 for the HashMap Node)",
         solver.capacity(),
