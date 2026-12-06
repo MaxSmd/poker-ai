@@ -56,7 +56,7 @@ use rayon::prelude::*;
 use poker_core::action::Action;
 use poker_core::state::{GameState, NO_CARD};
 
-use crate::abstraction::features::PreparedShowdown;
+use crate::abstraction::features::{PreparedRunout, PreparedShowdown};
 use crate::games::blueprint::BlueprintHoldem;
 use crate::resolving::belief_state::{combo_cards, combo_index, NUM_COMBOS};
 use crate::resolving::depth_limited::{
@@ -156,6 +156,8 @@ struct Chance {
     buckets: [Option<Vec<u64>>; 2],
     /// `1 / P(runout avoids four given cards)`.
     scale: f64,
+    /// The iteration, which advances the all-in leaves' completion window.
+    round: u64,
 }
 
 /// The vectorized search over one root.
@@ -176,6 +178,16 @@ struct Search<'a, P: ContinuationPolicy> {
     big_blind: f64,
     rng: u64,
     hero: usize,
+    /// Every completion of the root board, for leaves where an all-in was
+    /// called: no decisions remain there, so their value is the showdown
+    /// averaged over the runout — computed over many completions instead of
+    /// the iteration's one.  On the flop a single sampled runout makes the
+    /// 400bb all-in lines the noisiest regrets in the tree, and regret
+    /// matching turned that noise into shoves (searched flops: 5% all-in for
+    /// us, 5-7% for the opponent after our bets, blueprint ~0%).
+    runout: PreparedRunout,
+    /// Iterations started, for [`Chance::round`].
+    round: u64,
 }
 
 /// Run the search and return the searcher's root strategy.
@@ -228,6 +240,8 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             big_blind: root.game.big_blind_chips() as f64,
             rng: cfg.seed | 1,
             hero: root.root.current_player(),
+            runout: PreparedRunout::new(root.root.board),
+            round: 0,
         };
         let mut size = 0;
         s.build(
@@ -376,6 +390,7 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
 
     /// Deal this iteration's runout.
     fn deal(&mut self) -> Chance {
+        self.round += 1;
         let mut used = 0u64;
         for &c in self.board5.iter().filter(|&&c| c != NO_CARD) {
             used |= 1 << c;
@@ -406,6 +421,7 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             showdown: PreparedShowdown::new(board),
             buckets,
             scale,
+            round: self.round,
         }
     }
 
@@ -546,6 +562,22 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
         };
         let o = 1 - p;
         let k = self.k();
+        if gs.is_terminal() && gs.folded == 0 {
+            // All-in called: the showdown over many completions, not the
+            // iteration's one (already normalized per hand pair).
+            let half_pot = gs.pot as f64 / 2.0 / self.big_blind;
+            let opp: &[f64; NUM_COMBOS] = reach[o].as_slice().try_into().unwrap();
+            let mut v = [0.0; NUM_COMBOS];
+            self.runout.evaluate_sampled(opp, half_pot, &mut v, chance.round, ALLIN_COMPLETIONS);
+            for (h, x) in v.iter_mut().enumerate() {
+                if self.ranges[p][h] <= 0.0 {
+                    *x = 0.0;
+                }
+            }
+            let mut both = [vec![vec![0.0; NUM_COMBOS]], vec![vec![0.0; NUM_COMBOS]]];
+            both[p] = vec![v.to_vec(); k];
+            return both;
+        }
         // The runout kills hands that hold one of its cards.
         let alive = |h: usize| {
             let [a, b] = cards(h);
@@ -959,6 +991,13 @@ fn fold_values(payoff: f64, opp: &[f64]) -> Vector {
         })
         .collect()
 }
+
+/// Board completions an all-in leaf averages per iteration: a rotating
+/// window over all of them (1176 on the flop, 48 on the turn).  32 cut the
+/// runout's noise ~6× against the iteration's single runout; more cost more
+/// than the rest of a turn iteration (~0.5 ms per leaf at 128, ~80 all-in
+/// leaves per flop traversal).
+const ALLIN_COMPLETIONS: usize = 32;
 
 /// Levels at the top of each leaf's walk that branch in parallel.
 const PAR_LEVELS: u8 = 2;
