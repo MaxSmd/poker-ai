@@ -464,7 +464,7 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             .collect();
         let results: Vec<[Vec<Vector>; 2]> = leaves
             .par_iter()
-            .map(|&id| self.leaf_values(id, reach[id].as_ref().unwrap(), chance))
+            .map(|&id| self.leaf_values(id, p, reach[id].as_ref().unwrap(), chance))
             .collect();
         let mut by_leaf: HashMap<usize, [Vec<Vector>; 2]> = leaves.into_iter().zip(results).collect();
 
@@ -535,94 +535,97 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
         }
     }
 
-    /// Both seats' per-hand values at leaf `id`, one vector per continuation
-    /// the seat could choose, each against the other seat's reach split by
-    /// that seat's current continuation choice — on this iteration's runout.
-    fn leaf_values(&self, id: usize, reach: &[Vector; 2], chance: &Chance) -> [Vec<Vector>; 2] {
+    /// Seat `p`'s per-hand values at leaf `id`, one vector per continuation
+    /// it could choose, against the opponent's reach split by the opponent's
+    /// current continuation choice — on this iteration's runout.  (The other
+    /// seat's entry is a zero placeholder: an alternating update only needs
+    /// the traverser's values.)
+    fn leaf_values(&self, id: usize, p: usize, reach: &[Vector; 2], chance: &Chance) -> [Vec<Vector>; 2] {
         let Kind::Leaf { gs, history, sr, choice } = &self.nodes[id].kind else {
             unreachable!()
         };
+        let o = 1 - p;
         let k = self.k();
         // The runout kills hands that hold one of its cards.
         let alive = |h: usize| {
             let [a, b] = cards(h);
             chance.dealt & ((1 << a) | (1 << b)) == 0
         };
-        let split = |seat: usize| -> Vec<Vector> {
-            let mut out = vec![vec![0.0; NUM_COMBOS]; k];
-            for h in 0..NUM_COMBOS {
-                let r = reach[seat][h];
-                if r <= 0.0 || !alive(h) {
-                    continue;
-                }
-                let sigma = self.current(choice[seat] + h * k, k);
-                for c in 0..k {
-                    out[c][h] = r * sigma[c];
-                }
+        let mut opp = vec![vec![0.0; NUM_COMBOS]; k];
+        let mut total = vec![0.0; NUM_COMBOS];
+        for h in 0..NUM_COMBOS {
+            let r = reach[o][h];
+            if r <= 0.0 || !alive(h) {
+                continue;
             }
-            out
-        };
-        let reach_split = [split(0), split(1)];
-        let mine: [Vec<usize>; 2] =
-            std::array::from_fn(|seat| (0..NUM_COMBOS).filter(|&h| self.ranges[seat][h] > 0.0 && alive(h)).collect());
+            let sigma = self.current(choice[o] + h * k, k);
+            for c in 0..k {
+                opp[c][h] = r * sigma[c];
+            }
+            total[h] = r;
+        }
+        let mine: Vec<usize> = (0..NUM_COMBOS).filter(|&h| self.ranges[p][h] > 0.0 && alive(h)).collect();
         let mut gs = gs.clone();
         gs.board = chance.board;
         let mut hist = history.clone();
-        let mut out = self.walk(&mut gs, &mut hist, *sr, [&reach_split[0], &reach_split[1]], &mine, chance);
-        for seat in 0..2 {
-            let mut keep = vec![false; NUM_COMBOS];
-            for &h in &mine[seat] {
-                keep[h] = true;
+        let vals = self.walk(&mut gs, &mut hist, *sr, p, &opp, &total, &mine, chance, PAR_LEVELS);
+        let mut out: Vec<Vector> = broadcast(vals, k);
+        for v in &mut out {
+            let mut scaled = vec![0.0; NUM_COMBOS];
+            for &h in &mine {
+                scaled[h] = v[h] * chance.scale;
             }
-            let vals = broadcast(std::mem::take(&mut out[seat]), k);
-            out[seat] = vals
-                .into_iter()
-                .map(|v| v.iter().enumerate().map(|(h, x)| if keep[h] { x * chance.scale } else { 0.0 }).collect())
-                .collect();
+            *v = scaled;
         }
-        out
+        let mut both = [vec![vec![0.0; NUM_COMBOS]], vec![vec![0.0; NUM_COMBOS]]];
+        both[p] = out;
+        both
     }
 
     /// The exact rest of the hand from `gs` with both seats on their
-    /// continuation strategies.  `reach[s][c]` is seat `s`'s reach on
-    /// continuation `c`; returns each seat's value per hand for each of its
-    /// continuations (one vector when they are all equal, as at terminals).
-    /// Each seat's values are linear in the other's reach, so the other's
-    /// continuations ride down together and only add up at the terminals.
-    #[allow(clippy::needless_range_loop)] // indexes several per-hand arrays together
+    /// continuation strategies: seat `p`'s value per hand for each of its
+    /// continuations (one vector when they are all equal, as at terminals),
+    /// against the opponent reach `opp[c]` on each of the opponent's
+    /// continuations (`total` = their sum).  Linear in the opponent reach,
+    /// so the opponent's continuations ride down together and only add up
+    /// at the terminals.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         &self,
         gs: &mut GameState,
         history: &mut Vec<u8>,
         sr: u8,
-        reach: [&[Vector]; 2],
-        mine: &[Vec<usize>; 2],
+        p: usize,
+        opp: &[Vector],
+        total: &Vector,
+        mine: &[usize],
         chance: &Chance,
-    ) -> [Vec<Vector>; 2] {
+        par: u8,
+    ) -> Vec<Vector> {
         if gs.is_terminal() {
-            let total = |seat: usize| -> Vector {
-                (0..NUM_COMBOS).map(|h| reach[seat].iter().map(|r| r[h]).sum()).collect()
+            let v = if gs.folded != 0 {
+                fold_values(gs.terminal_payoffs()[p] as f64 / self.big_blind, total)
+            } else {
+                let half_pot = gs.pot as f64 / 2.0 / self.big_blind;
+                let mut v = [0.0; NUM_COMBOS];
+                let r: &[f64; NUM_COMBOS] = total.as_slice().try_into().unwrap();
+                chance.showdown.accumulate(r, half_pot, &mut v);
+                v.to_vec()
             };
-            let (t0, t1) = (total(0), total(1));
-            let value = |seat: usize, opp: &Vector| -> Vector {
-                if gs.folded != 0 {
-                    fold_values(gs.terminal_payoffs()[seat] as f64 / self.big_blind, opp)
-                } else {
-                    let half_pot = gs.pot as f64 / 2.0 / self.big_blind;
-                    let mut v = [0.0; NUM_COMBOS];
-                    let r: &[f64; NUM_COMBOS] = opp.as_slice().try_into().unwrap();
-                    chance.showdown.accumulate(r, half_pot, &mut v);
-                    v.to_vec()
-                }
-            };
-            return [vec![value(0, &t1)], vec![value(1, &t0)]];
+            return vec![v];
         }
         let k = self.k();
         let pl = gs.current_player();
-        let o = 1 - pl;
         let acts = self.game.capped_actions(gs, sr);
         let width = acts.len();
-        let base = self.blueprint_rows(pl, gs.board_cards_count(), history, &acts, &mine[pl], chance);
+        let opp_hands: Vec<usize>;
+        let hands: &[usize] = if pl == p {
+            mine
+        } else {
+            opp_hands = (0..NUM_COMBOS).filter(|&h| total[h] > 0.0).collect();
+            &opp_hands
+        };
+        let base = self.blueprint_rows(pl, gs.board_cards_count(), history, &acts, hands, chance);
         // Continuation c plays base·f_c(a) / norm_c(h): the blueprint with
         // its favoured actions scaled by `bias`, renormalized (as `bias`).
         let factor: Vec<Vec<f64>> = (0..k)
@@ -636,53 +639,80 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             .collect();
         let mut inv_norm = vec![vec![1.0; NUM_COMBOS]; k];
         for c in 1..k {
-            for &h in &mine[pl] {
+            for &h in hands {
                 let row = &base[h * width..(h + 1) * width];
                 let norm: f64 = row.iter().zip(&factor[c]).map(|(p, f)| p * f).sum();
                 inv_norm[c][h] = if norm > 0.0 { 1.0 / norm } else { 1.0 };
             }
         }
         let prob = |c: usize, h: usize, a: usize| base[h * width + a] * factor[c][a] * inv_norm[c][h];
-        let other_live = reach[o].iter().any(|r| r.iter().any(|&x| x > 0.0));
 
-        let mut out_pl: Vec<Vector> = vec![vec![0.0; NUM_COMBOS]; k];
-        let mut out_o: Vec<Vector> = Vec::new();
-        for a in 0..width {
-            let mut next: Vec<Vector> = vec![vec![0.0; NUM_COMBOS]; k];
-            let mut live = false;
-            for c in 0..k {
-                for &h in &mine[pl] {
-                    let r = reach[pl][c][h];
-                    if r > 0.0 {
-                        next[c][h] = r * prob(c, h, a);
-                        live |= next[c][h] > 0.0;
+        // One action's subtree value for p: below our own action as is (the
+        // probability is applied when combining), below the opponent's with
+        // its reach already narrowed to the action.  `None`: nobody gets there.
+        let branch = |a: usize, gs: &mut GameState, history: &mut Vec<u8>| -> Option<Vec<Vector>> {
+            let (os, ob) = (gs.street, gs.current_bet);
+            let narrowed;
+            let (opp, total) = if pl == p {
+                (opp, total)
+            } else {
+                let mut next = vec![vec![0.0; NUM_COMBOS]; k];
+                let mut next_total = vec![0.0; NUM_COMBOS];
+                let mut live = false;
+                for c in 0..k {
+                    for &h in hands {
+                        let r = opp[c][h];
+                        if r > 0.0 {
+                            let x = r * prob(c, h, a);
+                            next[c][h] = x;
+                            next_total[h] += x;
+                            live |= x > 0.0;
+                        }
                     }
                 }
-            }
-            if !live && !other_live {
-                continue;
-            }
-            let (os, ob) = (gs.street, gs.current_bet);
+                if !live {
+                    return None;
+                }
+                narrowed = (next, next_total);
+                (&narrowed.0[..], &narrowed.1)
+            };
             gs.apply_action(acts[a]);
             let csr = self.game.raises_after(sr, os, ob, gs);
             history.push(a as u8);
-            let child_reach = if pl == 0 { [&next[..], reach[1]] } else { [reach[0], &next[..]] };
-            let [k0, k1] = self.walk(gs, history, csr, child_reach, mine, chance);
+            let kid = self.walk(gs, history, csr, p, opp, total, mine, chance, par.saturating_sub(1));
             history.pop();
             gs.undo_action();
-            let (kid_pl, kid_o) = if pl == 0 { (k0, k1) } else { (k1, k0) };
-            for c in 0..k {
-                let kv = &kid_pl[if kid_pl.len() == 1 { 0 } else { c }];
-                for &h in &mine[pl] {
-                    out_pl[c][h] += prob(c, h, a) * kv[h];
+            Some(kid)
+        };
+        // The top levels of a leaf's walk fan out in parallel: one deep leaf
+        // (check-check into a full-stack turn) holds a large share of all
+        // nodes and would otherwise bound the search's wall time.
+        let kids: Vec<Option<Vec<Vector>>> = if par > 0 {
+            (0..width)
+                .into_par_iter()
+                .map(|a| branch(a, &mut gs.clone(), &mut history.clone()))
+                .collect()
+        } else {
+            (0..width).map(|a| branch(a, gs, history)).collect()
+        };
+        let mut out: Vec<Vector> = if pl == p { vec![vec![0.0; NUM_COMBOS]; k] } else { Vec::new() };
+        for (a, kid) in kids.into_iter().enumerate() {
+            let Some(kid) = kid else { continue };
+            if pl == p {
+                for c in 0..k {
+                    let kv = &kid[if kid.len() == 1 { 0 } else { c }];
+                    for &h in mine {
+                        out[c][h] += prob(c, h, a) * kv[h];
+                    }
                 }
+            } else {
+                add_broadcast(&mut out, kid);
             }
-            add_broadcast(&mut out_o, kid_o);
         }
-        if out_o.is_empty() {
-            out_o.push(vec![0.0; NUM_COMBOS]);
+        if out.is_empty() {
+            out.push(vec![0.0; NUM_COMBOS]);
         }
-        if pl == 0 { [out_pl, out_o] } else { [out_o, out_pl] }
+        out
     }
 
     /// The blueprint's distribution at `history` for each of `hands` of
@@ -708,7 +738,17 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             .game
             .uses_dense_keys()
             .then(|| self.game.key_from_bucket(player, visible, 0, history));
+        // Hands in one bucket share a row: look each bucket up once (on the
+        // river ~1000 hands fall into at most 1200 buckets).
+        let mut first_of_bucket: HashMap<u64, usize> = HashMap::new();
         for &h in hands {
+            if let Some(b) = buckets {
+                if let Some(&g) = first_of_bucket.get(&b[h]) {
+                    out.copy_within(g * width..(g + 1) * width, h * width);
+                    continue;
+                }
+                first_of_bucket.insert(b[h], h);
+            }
             let key = match (buckets, dense_base) {
                 (Some(b), Some(base)) if base != crate::games::blueprint::NO_INFO_SET => base + b[h],
                 (Some(b), _) => self.game.key_from_bucket(player, visible, b[h], history),
@@ -919,6 +959,9 @@ fn fold_values(payoff: f64, opp: &[f64]) -> Vector {
         })
         .collect()
 }
+
+/// Levels at the top of each leaf's walk that branch in parallel.
+const PAR_LEVELS: u8 = 2;
 
 /// `vals` as `k` vectors: a single vector stands for all `k` alike.
 fn broadcast(vals: Vec<Vector>, k: usize) -> Vec<Vector> {
@@ -1152,7 +1195,7 @@ mod tests {
         }
     }
 
-    /// The two-seat leaf walk is zero-sum: seat 0's expected value against
+    /// The leaf walk is zero-sum: seat 0's expected value against
     /// seat 1's reach plus seat 1's against seat 0's is exactly 0 — with
     /// K = 4 uneven continuation choices, blockers and the runout scale.
     #[test]
@@ -1177,7 +1220,7 @@ mod tests {
         for (id, node) in s.nodes.iter().enumerate() {
             let Kind::Leaf { choice, .. } = &node.kind else { continue };
             let reach = s.ranges.clone();
-            let vals = s.leaf_values(id, &reach, &chance);
+            let vals = [s.leaf_values(id, 0, &reach, &chance)[0].clone(), s.leaf_values(id, 1, &reach, &chance)[1].clone()];
             let mut total = 0.0;
             let mut size = 0.0;
             for seat in 0..2 {

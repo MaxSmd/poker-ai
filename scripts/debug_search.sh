@@ -16,7 +16,8 @@
 #
 # Pass before playing a match: our BB turn lead moves from the blueprint's
 # 19% toward Slumbot's 30% (within ~10 points), AllIn near 0 for both.
-# SEARCH_FLAGS adds flags (e.g. "--search-ms=10000" or "--search-sampled").
+# SEARCH_FLAGS adds flags (e.g. "--search-ms=10000" or "--search-sampled");
+# BIN picks the build (e.g. BIN=./target-dev/release while a match runs).
 set -u
 
 cd "$(dirname "$0")/.." || exit 1
@@ -26,13 +27,14 @@ OUT=${OUT:-$DIR/search_debug}
 N=${N:-40}
 STREET=${STREET:-turn}
 SEARCH_FLAGS=${SEARCH_FLAGS:-}
+BIN=${BIN:-./target/release}
 
-[ -x ./target/release/play ] || { echo "missing ./target/release/play — run: cargo build --release"; exit 1; }
+[ -x "$BIN/play" ] || { echo "missing $BIN/play — run: cargo build --release"; exit 1; }
 mkdir -p "$OUT" || exit 1
 python3 scripts/replay_spots.py select "$LOG" --street="$STREET" --seat=BB --spot=unopened \
     --max="$N" --out="$OUT/spots.jsonl" || exit 1
 # shellcheck disable=SC2086  # SEARCH_FLAGS is a word list
-nice -n 19 ./target/release/play replay --spots="$OUT/spots.jsonl" --out="$OUT/trace.jsonl" \
+nice -n 19 "$BIN/play" replay --spots="$OUT/spots.jsonl" --out="$OUT/trace.jsonl" \
     --cap=3,3,2,1 --data="$DIR" --search --search-debug $SEARCH_FLAGS > "$OUT/replay.log" 2> "$OUT/debug.txt"
 echo "exit $? — $(grep -c '^--- search' "$OUT/debug.txt") searches in $OUT/debug.txt"
 python3 scripts/search_summary.py "$OUT/debug.txt" --street="$STREET"
