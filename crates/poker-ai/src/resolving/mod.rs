@@ -8,3 +8,4 @@
 pub mod belief_state;
 pub mod depth_limited;
 pub mod vector_cfr;
+pub mod vector_search;
