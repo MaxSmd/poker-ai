@@ -6,8 +6,8 @@
 Averages over every search in the log: how often our actual hand checks,
 bets or shoves (what we play), the same for our whole range in the search
 and in the blueprint, and how often the opponent shoves after our bets.
-The pass line for big-blind flop spots: our hand bets within ~10 points of
-Slumbot's 15% lead, and all-in stays near 0 for both players.
+The pass line compares our lead (bet + all-in) with Slumbot's in big-blind
+unopened spots: 15% on the flop, 30% on the turn (--street=flop|turn).
 """
 import re
 import sys
@@ -85,9 +85,11 @@ def main(path):
     if opp_allin_s:
         print(f"opponent shoves after our bets: search {sum(opp_allin_s) / len(opp_allin_s):.3f}, "
               f"blueprint {sum(opp_allin_b) / len(opp_allin_b):.3f}")
+    street = next((a.split("=", 1)[1] for a in sys.argv[2:] if a.startswith("--street=")), "flop")
+    target = {"flop": 0.15, "turn": 0.30}[street]
     lead = (sums["hand"].get("bet", 0) + sums["hand"].get("allin", 0)) / searches
-    print(f"pass (BB flop): our lead {lead:.2f} vs Slumbot 0.15 -> "
-          f"{'OK' if abs(lead - 0.15) <= 0.10 else 'OFF'}")
+    print(f"pass (BB {street}): our lead {lead:.2f} vs Slumbot {target:.2f} -> "
+          f"{'OK' if abs(lead - target) <= 0.10 else 'OFF'}")
 
 
 if __name__ == "__main__":

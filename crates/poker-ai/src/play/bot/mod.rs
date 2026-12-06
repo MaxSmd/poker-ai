@@ -212,9 +212,11 @@ pub struct BotConfig {
     pub search_sampled: bool,
     /// Time budget per vectorized search, in milliseconds.
     pub search_ms: u64,
-    /// Rollouts per leaf per iteration of a flop vectorized search (turn
-    /// searches walk the river exactly).
-    pub search_rollouts: usize,
+    /// Also search flop decisions with the vectorized search.  Off: the
+    /// exact flop leaves cost ~117k rest-of-hand nodes per iteration (~1 s
+    /// on halle), so 3 s buys only a few iterations — the warm-started
+    /// blueprint, barely moved.
+    pub search_flop: bool,
     /// MCCFR iterations per search.
     pub search_iters: u64,
     /// Continuation strategies per player at a search leaf (4, or 1 for the
@@ -248,7 +250,7 @@ impl Default for BotConfig {
             search: false,
             search_sampled: false,
             search_ms: 3_000,
-            search_rollouts: 2,
+            search_flop: false,
             search_iters: 2_000,
             search_continuations: crate::resolving::depth_limited::CONTINUATIONS,
             search_bias: 5.0,
@@ -521,7 +523,10 @@ impl Bot {
         }
         let resolve_desynced =
             desynced && self.cfg.resolve_desynced && parsed.street > 0 && board_matches(parsed.street, board);
-        let search = self.cfg.search && !desynced && matches!(parsed.street, 1 | 2) && board_matches(parsed.street, board);
+        // The vectorized search covers the turn; the flop only with
+        // `search_flop` (an exact flop search affords a handful of iterations).
+        let search_street = parsed.street == 2 || (parsed.street == 1 && (self.cfg.search_flop || self.cfg.search_sampled));
+        let search = self.cfg.search && !desynced && search_street && board_matches(parsed.street, board);
         let mv = if search {
             self.decide_search(hs, &parsed, board)
         } else if self.should_resolve(parsed.street, board) || resolve_desynced {
