@@ -101,7 +101,6 @@ impl Bot {
                 time_limit: Some(std::time::Duration::from_millis(self.cfg.search_ms)),
                 continuations: self.cfg.search_continuations,
                 bias: self.cfg.search_bias,
-                rollouts: self.cfg.search_rollouts,
                 seed,
                 debug: self.cfg.search_debug,
                 ..Default::default()

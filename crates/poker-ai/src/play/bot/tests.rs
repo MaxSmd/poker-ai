@@ -276,7 +276,7 @@ fn resolve_bot(turn: bool, flop: bool, continuations: Vec<f64>) -> Bot {
             search: false,
             search_sampled: false,
             search_ms: 3_000,
-            search_rollouts: 2,
+            search_flop: false,
             search_iters: 0,
             search_continuations: 4,
             search_bias: 5.0,
@@ -523,23 +523,23 @@ fn opp_range_floor_limits_how_far_a_postflop_action_narrows_the_range() {
     assert!(deuces.iter().all(|&i| after[i] > 0.0), "floor 0.3 keeps them alive");
 }
 
-/// Search end to end: a flop decision goes through the depth-limited
-/// search, plays a legal move, conditions our range on what the search
-/// played, and advances the mirror like any other decision.
+/// Search end to end: a turn decision goes through the vectorized search,
+/// plays a legal move, conditions our range on what the search played, and
+/// advances the mirror like any other decision.
 #[test]
-fn a_searched_flop_decision_is_legal_and_updates_our_range() {
+fn a_searched_turn_decision_is_legal_and_updates_our_range() {
     let game = BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(2);
-    let cfg = BotConfig { search: true, search_iters: 200, resolve_river: false, purify: 0.0, seed: 3, ..Default::default() };
+    let cfg = BotConfig { search: true, search_ms: 300, resolve_river: false, purify: 0.0, seed: 3, ..Default::default() };
     let mut b = Bot::new(game, CompactPolicy::from_entries(vec![]), cfg);
     let hole = [parse_card("Ac").unwrap(), parse_card("Kd").unwrap()];
     let mut hs = b.start_hand(0, hole); // BB, first to act postflop
-    let action = "b200c/";
-    let board = cards(&["Qs", "4s", "3h"]);
+    let action = "b200c/kk/";
+    let board = cards(&["Qs", "4s", "3h", "8d"]);
     b.sync(&mut hs, &parse_action(action).unwrap(), &board);
     let before = hs.ranges[hs.my_seat].probs.clone();
 
-    let incr = b.act(&mut hs, action, &board).expect("flop decision");
-    assert!(incr == "k" || incr.starts_with('b'), "unopened flop: check or bet, got {incr:?}");
+    let incr = b.act(&mut hs, action, &board).expect("turn decision");
+    assert!(incr == "k" || incr.starts_with('b'), "unopened turn: check or bet, got {incr:?}");
     assert!(parse_action(&format!("{action}{incr}")).is_ok());
     let t = b.last_trace().unwrap();
     assert_eq!(t.path, DecisionPath::Search);
