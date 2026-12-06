@@ -18,6 +18,7 @@ use crate::play::tracker::{MapOutcome, RealMove};
 use super::hole_mask;
 use crate::resolving::belief_state::{combo_cards, combo_index, BeliefState, NUM_COMBOS};
 use crate::resolving::depth_limited::{search, SearchConfig, SearchRoot};
+use crate::resolving::vector_search::{vector_search, VectorSearchConfig};
 use crate::resolving::vector_cfr::{
     capped_root_actions, subgame_info_key, ResolveConfig, VectorCfr, VectorResolved,
 };
@@ -84,16 +85,29 @@ impl Bot {
             ranges: resolve_beliefs(hs, board),
             hero_hole: hs.my_hole,
         };
-        let cfg = SearchConfig {
-            iterations: self.cfg.search_iters,
-            continuations: self.cfg.search_continuations,
-            bias: self.cfg.search_bias,
-            searcher_chooses: self.cfg.search_searcher_chooses,
-            seed,
-            debug: self.cfg.search_debug,
-            ..Default::default()
+        let result = if self.cfg.search_sampled {
+            let cfg = SearchConfig {
+                iterations: self.cfg.search_iters,
+                continuations: self.cfg.search_continuations,
+                bias: self.cfg.search_bias,
+                searcher_chooses: self.cfg.search_searcher_chooses,
+                seed,
+                debug: self.cfg.search_debug,
+                ..Default::default()
+            };
+            search(&input, &self.policy, &cfg)
+        } else {
+            let cfg = VectorSearchConfig {
+                time_limit: Some(std::time::Duration::from_millis(self.cfg.search_ms)),
+                continuations: self.cfg.search_continuations,
+                bias: self.cfg.search_bias,
+                rollouts: self.cfg.search_rollouts,
+                seed,
+                debug: self.cfg.search_debug,
+                ..Default::default()
+            };
+            vector_search(&input, &self.policy, &cfg)
         };
-        let result = search(&input, &self.policy, &cfg);
         if let Some(report) = &result.report {
             let cards = |cs: &[u8]| cs.iter().map(|&c| crate::play::cards::card_str(c)).collect::<Vec<_>>().join("");
             eprintln!("--- search: hole {} board {}\n{report}", cards(&hs.my_hole), cards(board));

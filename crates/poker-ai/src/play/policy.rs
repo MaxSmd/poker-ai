@@ -315,6 +315,38 @@ impl CompactPolicy {
         }
     }
 
+    /// [`get`](Self::get) without allocating: writes the row into `out` and
+    /// returns `true` when the blueprint has one of exactly `out.len()`
+    /// actions; otherwise leaves `out` alone and returns `false`.
+    pub fn get_into(&self, key: u64, out: &mut [f64]) -> bool {
+        match &self.store {
+            Store::Hashed { entries, probs } => {
+                let Ok(i) = entries.binary_search_by_key(&key, |e| e.key) else { return false };
+                let e = entries[i];
+                let off = (e.packed >> 4) as usize;
+                let len = (e.packed & 0xF) as usize;
+                if len != out.len() {
+                    return false;
+                }
+                for (o, &x) in out.iter_mut().zip(&probs[off..off + len]) {
+                    *o = x as f64;
+                }
+                true
+            }
+            Store::Dense { layout, probs, .. } => {
+                let Some(index) = usize::try_from(key).ok().filter(|&i| i < layout.capacity()) else { return false };
+                let row = &probs[layout.span(index).range()];
+                if row.len() != out.len() || row.iter().all(|&q| q == 0) {
+                    return false;
+                }
+                for (o, &q) in out.iter_mut().zip(row) {
+                    *o = q as f64 / Q_ONE as f64;
+                }
+                true
+            }
+        }
+    }
+
     /// Whether the blueprint has a strategy for `key`.
     pub fn contains(&self, key: u64) -> bool {
         match &self.store {

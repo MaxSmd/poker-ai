@@ -54,7 +54,11 @@
 //!                      continuation strategies at the leaves (OFF by default:
 //!                      over-aggressive in play — see BotConfig::search);
 //!                      --no-search is still accepted
-//!   --search-iters=N   MCCFR iterations per search (default 2000)
+//!   --search-ms=N      time per search in ms (default 3000): the search is
+//!                      range-vectorized Linear CFR (resolving::vector_search)
+//!   --search-rollouts=N  rollouts per flop leaf per iteration (default 2)
+//!   --search-sampled   the old per-hand sampled search instead
+//!   --search-iters=N   MCCFR iterations per sampled search (default 2000)
 //!   --search-k=K       continuation strategies per player at a leaf, 1-4
 //!                      (default 4: blueprint, fold-, call-, raise-biased)
 //!   --search-bias=X    how strongly the biased continuations lean (default 5)
@@ -100,7 +104,7 @@ const BOT_FLAGS: &[&str] = &[
     "data", "policy", "stack-bb", "cap", "no-resolve", "resolve-turn", "no-resolve-turn", "resolve-flop", "no-resolve-flop",
     "turn-full-river", "runout-sample", "no-continual", "iters", "turn-iters", "river-cap",
     "continuations", "purify", "opp-range-floor", "search", "no-search", "search-iters", "search-k", "search-bias",
-    "search-opp-only", "search-debug", "seed",
+    "search-opp-only", "search-debug", "search-ms", "search-rollouts", "search-sampled", "seed",
 ];
 
 /// `--cap=N` or `--cap=P,F,T,R` (default 3).  Unlike [`flag`], a value that
@@ -256,6 +260,9 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
         search: !no_resolve
             && args.iter().any(|a| a == "--search")
             && !args.iter().any(|a| a == "--no-search"),
+        search_sampled: args.iter().any(|a| a == "--search-sampled"),
+        search_ms: strict_flag(args, "search-ms").unwrap_or(3_000),
+        search_rollouts: strict_flag(args, "search-rollouts").unwrap_or(2),
         search_iters: strict_flag(args, "search-iters").unwrap_or(2_000),
         search_continuations: strict_flag(args, "search-k").unwrap_or(4usize).clamp(1, 4),
         search_bias: strict_flag(args, "search-bias").unwrap_or(5.0),
@@ -278,7 +285,12 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
         resolve_state(cfg.resolve_turn, cfg.turn_iters),
         resolve_state(cfg.resolve_flop, cfg.turn_iters),
     );
-    if cfg.search {
+    if cfg.search && !cfg.search_sampled {
+        println!(
+            "  flop/turn: vectorized search, {} ms, K={} (bias {}), {} rollouts per flop leaf",
+            cfg.search_ms, cfg.search_continuations, cfg.search_bias, cfg.search_rollouts
+        );
+    } else if cfg.search {
         println!(
             "  flop/turn: depth-limited search, {} iterations, K={} (bias {}){}",
             cfg.search_iters,

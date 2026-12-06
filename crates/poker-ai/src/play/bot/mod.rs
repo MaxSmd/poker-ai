@@ -201,7 +201,20 @@ pub struct BotConfig {
     /// ```
     ///
     /// at 0.12 s per decision with the 16 GB blueprint at 2000 iterations.
+    ///
+    /// That was the per-hand sampled search, now `search_sampled`.  By
+    /// default `--search` runs the range-vectorized search
+    /// ([`crate::resolving::vector_search`]), Pluribus's form: every hand of
+    /// both ranges is trained every iteration, so the range-wide strategy is
+    /// no longer noise.
     pub search: bool,
+    /// Use the old per-hand sampled search instead of the vectorized one.
+    pub search_sampled: bool,
+    /// Time budget per vectorized search, in milliseconds.
+    pub search_ms: u64,
+    /// Rollouts per leaf per iteration of a flop vectorized search (turn
+    /// searches walk the river exactly).
+    pub search_rollouts: usize,
     /// MCCFR iterations per search.
     pub search_iters: u64,
     /// Continuation strategies per player at a search leaf (4, or 1 for the
@@ -233,6 +246,9 @@ impl Default for BotConfig {
             purify: 0.1,
             opp_range_floor: 0.0,
             search: false,
+            search_sampled: false,
+            search_ms: 3_000,
+            search_rollouts: 2,
             search_iters: 2_000,
             search_continuations: crate::resolving::depth_limited::CONTINUATIONS,
             search_bias: 5.0,

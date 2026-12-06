@@ -65,6 +65,11 @@ pub const CONTINUATIONS: usize = 4;
 pub trait ContinuationPolicy: Sync {
     /// The strategy at info set `key` over `actions`.
     fn probs(&self, key: u64, actions: &[Action]) -> Vec<f64>;
+
+    /// [`probs`](Self::probs) written into `out` (`actions.len()` long).
+    fn probs_into(&self, key: u64, actions: &[Action], out: &mut [f64]) {
+        out.copy_from_slice(&self.probs(key, actions));
+    }
 }
 
 impl ContinuationPolicy for CompactPolicy {
@@ -74,6 +79,12 @@ impl ContinuationPolicy for CompactPolicy {
         match self.get(key) {
             Some(p) if p.len() == actions.len() => p,
             _ => vec![1.0 / actions.len() as f64; actions.len()],
+        }
+    }
+
+    fn probs_into(&self, key: u64, actions: &[Action], out: &mut [f64]) {
+        if !self.get_into(key, out) {
+            out.fill(1.0 / actions.len() as f64);
         }
     }
 }
@@ -573,7 +584,7 @@ impl<P: ContinuationPolicy> Search<'_, P> {
 /// the blueprint as is; `1` folds, `2` checks/calls and `3` bets/raises
 /// `factor` times more often, renormalized.  A style with no matching legal
 /// action leaves the distribution unchanged.
-fn bias(probs: &mut [f64], actions: &[Action], c: u8, factor: f64) {
+pub(crate) fn bias(probs: &mut [f64], actions: &[Action], c: u8, factor: f64) {
     if c == 0 {
         return;
     }
