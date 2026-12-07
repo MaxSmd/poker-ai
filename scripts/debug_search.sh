@@ -9,8 +9,8 @@
 # Slumbot 15%) and lost -51.9 ± 31.2 bb/100: with ~2 rollouts per hand its
 # range-wide strategy was noise (both players shoving 5-12% everywhere).
 # --search now runs the range-vectorized search (resolving::vector_search,
-# 3 s per decision, turn only by default).  This replays N logged BB turn
-# spots (STREET=flop with SEARCH_FLAGS=--search-flop for the flop) with
+# 3 s per decision).  This replays N logged BB turn
+# spots (STREET=flop for the flop) with
 # --search-debug, which prints for each search: iterations, our hand's mix,
 # our whole range's mix next to the blueprint's, and the opponent's replies.
 #
