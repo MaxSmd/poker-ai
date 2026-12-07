@@ -54,6 +54,8 @@
 //!                      continuation strategies at the leaves (OFF by default:
 //!                      over-aggressive in play — see BotConfig::search);
 //!                      --no-search is still accepted
+//!   --threads=N        worker threads (default 16, or RAYON_NUM_THREADS):
+//!                      halle is shared, so never all of its cores
 //!   --search-ms=N      time per search in ms (default 3000): the search is
 //!                      range-vectorized Linear CFR (resolving::vector_search)
 //!                      (turn only; --search-flop adds the flop)
@@ -182,8 +184,28 @@ fn load_blueprint(args: &[String], dir: &Path, stack_bb: u32, cap: RaiseCaps) ->
     }
 }
 
+/// Worker threads when neither `--threads` nor `RAYON_NUM_THREADS` says:
+/// the searches run on a shared server, where taking all 128 cores starves
+/// everyone else (`nice` only lowers priority).
+const DEFAULT_THREADS: usize = 16;
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    // `--threads=N` caps the worker pool for every subcommand (searches,
+    // resolves); taken out here so the subcommands' flag checks never see it.
+    let threads = args.iter().find_map(|a| a.strip_prefix("--threads=").map(str::to_owned));
+    args.retain(|a| !a.starts_with("--threads="));
+    let threads = match threads {
+        Some(t) => t.parse::<usize>().ok().filter(|&n| n > 0).unwrap_or_else(|| {
+            eprintln!("--threads wants a positive number, got {t:?}");
+            std::process::exit(2)
+        }),
+        None if std::env::var_os("RAYON_NUM_THREADS").is_some() => 0, // rayon reads it
+        None => DEFAULT_THREADS,
+    };
+    if threads > 0 {
+        rayon::ThreadPoolBuilder::new().num_threads(threads).build_global().ok();
+    }
     match args.get(1).map(String::as_str) {
         Some("slumbot") => slumbot::run(&args),
         Some("chart") => chart::run(&args),
