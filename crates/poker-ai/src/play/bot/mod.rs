@@ -212,10 +212,12 @@ pub struct BotConfig {
     pub search_sampled: bool,
     /// Time budget per vectorized search, in milliseconds.
     pub search_ms: u64,
-    /// Also search flop decisions with the vectorized search.  Off: the
-    /// exact flop leaves cost ~117k rest-of-hand nodes per iteration (~1 s
-    /// on halle), so 3 s buys only a few iterations — the warm-started
-    /// blueprint, barely moved.
+    /// Also search flop decisions with the vectorized search (on by
+    /// default; `--no-search-flop` keeps the flop on the blueprint).  A flop
+    /// iteration walks ~63k rest-of-hand nodes, so 3 s buys ~15 iterations
+    /// on 16 threads of the loaded halle; warm-started at the blueprint that
+    /// was enough on 40 replayed BB flop spots: lead 0.19 (blueprint 0.10,
+    /// Slumbot 0.15), all-in 0.03, opponent shoves after our bets 0.029.
     pub search_flop: bool,
     /// MCCFR iterations per search.
     pub search_iters: u64,
@@ -250,7 +252,7 @@ impl Default for BotConfig {
             search: false,
             search_sampled: false,
             search_ms: 3_000,
-            search_flop: false,
+            search_flop: true,
             search_iters: 2_000,
             search_continuations: crate::resolving::depth_limited::CONTINUATIONS,
             search_bias: 5.0,
