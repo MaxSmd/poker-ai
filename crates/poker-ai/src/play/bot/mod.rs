@@ -475,6 +475,15 @@ impl Bot {
         self.tracking
     }
 
+    /// Restart the bot's random stream (action sampling, bet mapping,
+    /// resolve seeds) at `seed`.  `play duel` reseeds before every decision
+    /// from the deal and the action string, so the two bots of a mirrored
+    /// pair draw the same numbers in the same situation (common random
+    /// numbers) and diverge only where their strategies differ.
+    pub fn reseed(&mut self, seed: u64) {
+        self.rng = seed | 1;
+    }
+
     /// xorshift64* uniform in `[0, 1)`.
     fn unit(&mut self) -> f64 {
         xorshift_next_unit(&mut self.rng)
