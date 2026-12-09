@@ -67,7 +67,7 @@ pub(super) fn run(args: &[String]) {
         // A sits in each seat once: pos 0 (BB) with holes[0], then pos 1.
         for a_pos in [0u8, 1] {
             hand_no += 1;
-            match play_hand(&mut bots, a_pos, &deal) {
+            match play_hand(&mut bots, a_pos, &deal, pair) {
                 Ok(h) => {
                     pair_raw += h.a_winnings as f64;
                     pair_adj += h.a_winnings as f64 - h.luck - h.a_action_luck + h.b_action_luck;
@@ -178,6 +178,17 @@ impl Hand {
     }
 }
 
+/// The common random seed of a decision: FNV-1a over the deal and the
+/// action string so far.
+fn decision_seed(deal_id: u64, action: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in deal_id.to_le_bytes().iter().chain(action.as_bytes()) {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// Board cards showing on `street` (0 = preflop).
 fn visible(street: u8) -> usize {
     match street {
@@ -191,7 +202,15 @@ fn visible(street: u8) -> usize {
 /// Referee one hand: A (`bots[0]`) at Slumbot position `a_pos`, B at the
 /// other; each is asked to act on the action string as Slumbot would send
 /// it (street separators appended when a street closes).
-fn play_hand(bots: &mut [Bot; 2], a_pos: u8, deal: &Deal) -> Result<Hand, String> {
+///
+/// Before every decision the actor's random stream restarts at a hash of
+/// the deal and the action string (common random numbers): in the mirrored
+/// hand the same seat with the same cards facing the same history draws the
+/// same numbers, so the pair diverges only where the bots' strategies do —
+/// without it two independent draws of the same mixed strategy split most
+/// pairs (paired results correlated −0.22 over 669 pairs, ±70 bb/100 at
+/// 1300 hands, no better than unpaired).
+fn play_hand(bots: &mut [Bot; 2], a_pos: u8, deal: &Deal, deal_id: u64) -> Result<Hand, String> {
     let pos_of = [a_pos, 1 - a_pos];
     let mut states = [
         bots[0].start_hand(pos_of[0], deal.holes[pos_of[0] as usize]),
@@ -205,6 +224,7 @@ fn play_hand(bots: &mut [Bot; 2], a_pos: u8, deal: &Deal) -> Result<Hand, String
         }
         let who = if p.next_pos as u8 == a_pos { 0 } else { 1 };
         let board = &deal.board[..visible(p.street)];
+        bots[who].reseed(decision_seed(deal_id, &action));
         let incr = bots[who].act(&mut states[who], &action, board)?;
         action.push_str(&incr);
         let q = parse_action(&action).map_err(|e| format!("bot {} played {incr:?} after {action:?}: {e}", ["A", "B"][who]))?;
@@ -290,10 +310,10 @@ mod tests {
         let mut bots = [bot(1), bot(2)];
         let mut rng = 11u64;
         let mut streets = [0usize; 4];
-        for _ in 0..60 {
+        for id in 0..60 {
             let d = deal(&mut rng);
             for a_pos in [0u8, 1] {
-                let h = play_hand(&mut bots, a_pos, &d).expect("hand plays out");
+                let h = play_hand(&mut bots, a_pos, &d, id).expect("hand plays out");
                 assert!(h.a_winnings.unsigned_abs() <= STACK_SIZE as u64, "{h:?}", h = h.action);
                 let p = parse_action(&h.action).unwrap();
                 assert_eq!(p.next_pos, -1, "hand over: {}", h.action);
@@ -301,5 +321,31 @@ mod tests {
             }
         }
         assert!(streets[1] + streets[2] + streets[3] > 0, "some hands see a flop: {streets:?}");
+    }
+
+    /// Common random numbers make a bot against an identical copy of itself
+    /// exactly zero on every mirrored pair — the mirroring and the shared
+    /// draws cancel everything, so only real strategy differences remain.
+    #[test]
+    fn identical_bots_cancel_exactly_on_every_pair() {
+        use poker_ai::games::blueprint::BlueprintHoldem;
+        use poker_ai::play::{BotConfig, CompactPolicy};
+        let bot = |seed| {
+            let game = BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(2);
+            let cfg = BotConfig { resolve_river: false, seed, ..Default::default() };
+            Bot::new(game, CompactPolicy::from_entries(vec![]), cfg)
+        };
+        let mut bots = [bot(1), bot(99)];
+        let mut rng = 5u64;
+        let mut nonzero = 0;
+        for id in 0..80 {
+            let d = deal(&mut rng);
+            let first = play_hand(&mut bots, 0, &d, id).unwrap();
+            let second = play_hand(&mut bots, 1, &d, id).unwrap();
+            assert_eq!(first.action, second.action, "same seat, cards and draws play the same hand");
+            assert_eq!(first.a_winnings + second.a_winnings, 0, "pair {id} does not cancel");
+            nonzero += (first.a_winnings != 0) as usize;
+        }
+        assert!(nonzero > 40, "hands do move chips ({nonzero}/80)");
     }
 }
