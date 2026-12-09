@@ -85,6 +85,7 @@
 
 mod chart;
 mod compact;
+mod duel;
 mod expl;
 mod lbr;
 mod replay;
@@ -210,12 +211,13 @@ fn main() {
         Some("slumbot") => slumbot::run(&args),
         Some("chart") => chart::run(&args),
         Some("compact") => compact::run(&args),
+        Some("duel") => duel::run(&args),
         Some("expl") => expl::run(&args),
         Some("lbr") => lbr::run(&args),
         Some("replay") => replay::run(&args),
         _ => {
             eprintln!(
-                "usage: play slumbot [hands] | chart | expl | lbr [hands] | replay --spots=PATH --out=PATH | compact  [flags]\n\
+                "usage: play slumbot [hands] | duel [pairs] [--vs=\"FLAGS\"] | chart | expl | lbr [hands] | replay --spots=PATH --out=PATH | compact  [flags]\n\
                  see the header of src/bin/play/main.rs"
             );
             std::process::exit(2);
