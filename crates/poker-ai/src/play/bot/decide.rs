@@ -98,7 +98,11 @@ impl Bot {
             search(&input, &self.policy, &cfg)
         } else {
             let cfg = VectorSearchConfig {
-                time_limit: Some(std::time::Duration::from_millis(self.cfg.search_ms)),
+                time_limit: Some(std::time::Duration::from_millis(if parsed.street == 1 {
+                    self.cfg.search_flop_ms
+                } else {
+                    self.cfg.search_ms
+                })),
                 continuations: self.cfg.search_continuations,
                 bias: self.cfg.search_bias,
                 seed,
