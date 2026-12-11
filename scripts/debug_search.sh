@@ -16,7 +16,7 @@
 #
 # Pass before playing a match: our BB turn lead moves from the blueprint's
 # 19% toward Slumbot's 30% (within ~10 points), AllIn near 0 for both.
-# SEARCH_FLAGS adds flags (e.g. "--search-ms=10000" or "--search-sampled");
+# SEARCH_FLAGS adds flags (e.g. "--search-flop-ms=10000", "--search-ms=5000");
 # BIN picks the build (e.g. BIN=./target-dev/release while a match runs).
 set -u
 

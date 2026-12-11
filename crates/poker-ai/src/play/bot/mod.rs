@@ -210,14 +210,20 @@ pub struct BotConfig {
     pub search: bool,
     /// Use the old per-hand sampled search instead of the vectorized one.
     pub search_sampled: bool,
-    /// Time budget per vectorized search, in milliseconds.
+    /// Time budget per vectorized turn search, in milliseconds.  The turn
+    /// converges within ~50 iterations (2 s on halle buys ~65).
     pub search_ms: u64,
+    /// Time budget per vectorized flop search, in milliseconds: a flop
+    /// iteration walks the turn and river behind ~160 leaves, so the flop
+    /// gets the larger share of the thinking time.
+    pub search_flop_ms: u64,
     /// Also search flop decisions with the vectorized search (on by
     /// default; `--no-search-flop` keeps the flop on the blueprint).  A flop
-    /// iteration walks ~63k rest-of-hand nodes, so 3 s buys ~15 iterations
-    /// on 16 threads of the loaded halle; warm-started at the blueprint that
-    /// was enough on 40 replayed BB flop spots: lead 0.19 (blueprint 0.10,
-    /// Slumbot 0.15), all-in 0.03, opponent shoves after our bets 0.029.
+    /// iteration walks ~47k rest-of-hand nodes; at 3 s, 16 threads of the
+    /// loaded halle bought ~15 iterations, which warm-started at the
+    /// blueprint was enough on 40 replayed BB flop spots: lead 0.19
+    /// (blueprint 0.10, Slumbot 0.15), all-in 0.03, opponent shoves after
+    /// our bets 0.029.  Budget: `search_flop_ms`.
     pub search_flop: bool,
     /// MCCFR iterations per search.
     pub search_iters: u64,
@@ -251,7 +257,8 @@ impl Default for BotConfig {
             opp_range_floor: 0.0,
             search: false,
             search_sampled: false,
-            search_ms: 3_000,
+            search_ms: 2_000,
+            search_flop_ms: 6_000,
             search_flop: true,
             search_iters: 2_000,
             search_continuations: crate::resolving::depth_limited::CONTINUATIONS,
