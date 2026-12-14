@@ -555,6 +555,42 @@ fn a_searched_turn_decision_is_legal_and_updates_our_range() {
     assert_eq!(hs.pending_self.map(|p| p.is_some()), Some(true), "mirror advanced");
 }
 
+/// After a searched turn bet, the opponent's reply is read with the
+/// search's strategy for the opponent, not the blueprint's: the range moves
+/// exactly by the search's call probabilities.
+#[test]
+fn the_reply_to_a_searched_bet_is_read_with_the_searchs_strategy() {
+    let game = BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(2);
+    let cfg = BotConfig { search: true, search_ms: 300, resolve_river: false, purify: 0.0, seed: 3, ..Default::default() };
+    let mut b = Bot::new(game, CompactPolicy::from_entries(vec![]), cfg);
+    let hole = [parse_card("Ac").unwrap(), parse_card("Kd").unwrap()];
+    let board = cards(&["Qs", "4s", "3h", "8d"]);
+    // Find a seed whose search bets the turn as BB (first to act).
+    let (mut hs, action) = (1..40)
+        .find_map(|seed| {
+            b.reseed(seed);
+            let mut hs = b.start_hand(0, hole);
+            let action = "b200c/kk/";
+            b.sync(&mut hs, &parse_action(action).unwrap(), &board);
+            let incr = b.act(&mut hs, action, &board).ok()?;
+            incr.starts_with('b').then(|| (hs, format!("{action}{incr}")))
+        })
+        .expect("some seed bets");
+    assert_eq!(b.tracking_counts().search_replies, 0);
+    let before = hs.ranges[1 - hs.my_seat].probs.clone();
+    let called = format!("{action}c");
+    b.sync(&mut hs, &parse_action(&called).unwrap(), &board);
+    assert_eq!(b.tracking_counts().search_replies, 1, "the call was read from the search");
+    // The empty blueprint is uniform: read with it, a call would leave the
+    // opponent's range shaped as before.  The search's reply strategy
+    // differs by hand, so the range must move.
+    let after = &hs.ranges[1 - hs.my_seat].probs;
+    assert!(
+        before.iter().zip(after).filter(|(&p, _)| p > 0.0).any(|(&p, &q)| (q / p - 1.0).abs() > 1e-3),
+        "the search's strategy must reshape the opponent's range"
+    );
+}
+
 /// A spot the mirror has lost has no blueprint node to search from: it
 /// takes the usual desynced path instead.
 #[test]

@@ -39,6 +39,7 @@ use crate::play::policy::CompactPolicy;
 use crate::play::protocol::{parse_action, Event, Parsed};
 use crate::play::tracker::{AbstractHand, MapOutcome, RealMove};
 use crate::resolving::belief_state::{combo_cards, BeliefState, NUM_COMBOS};
+use crate::resolving::vector_cfr::subgame_info_key;
 use crate::util::rng::xorshift_next_unit;
 
 /// Tunables for the playing agent.
@@ -303,6 +304,31 @@ pub struct HandState {
     /// while removing the variance of our own mixing.  Blueprint decisions
     /// have no per-action values and contribute nothing (also unbiased).
     action_luck_bb: f64,
+    /// The opponent's strategy from our last search this street, for
+    /// reading its replies (see [`SearchMemo`]).
+    search_memo: Option<SearchMemo>,
+}
+
+/// What a flop/turn search solved for the rest of its round: every hand's
+/// average strategy at every node, both seats.
+///
+/// The opponent's replies to a searched action are read with the search's
+/// strategy for the opponent, not the blueprint's (Pluribus's belief
+/// update).  The blueprint's reply at that node answers the range the
+/// blueprint would have bet; the search bets its own range, and a real
+/// opponent answers that one.  Read with the blueprint, the range the river
+/// resolver started from was off: after searched lines Slumbot called our
+/// river shoves with the best of it twice as often (weak hands among called
+/// shoves 44%, blueprint lines 19%), and the search lost −32 ± 21 bb/100
+/// where the blueprint lost ~4.
+pub(crate) struct SearchMemo {
+    /// The abstract street searched and the history length at its root:
+    /// a node's path in the search tree is the history past that.
+    street: u8,
+    root_len: usize,
+    /// The search root's board (undealt cards `NO_CARD`), as keyed.
+    board: [u8; 5],
+    strategy: std::collections::HashMap<u64, Vec<f64>>,
 }
 
 /// Which regime decided a move (see `decide`).
@@ -386,6 +412,9 @@ pub struct TrackingCounts {
     pub desynced_decisions: u64,
     /// Total decisions we were asked for.
     pub decisions: u64,
+    /// Opponent actions read with our search's strategy for them
+    /// ([`SearchMemo`]) instead of the blueprint's.
+    pub search_replies: u64,
 }
 
 impl TrackingCounts {
@@ -415,6 +444,11 @@ impl std::fmt::Display for TrackingCounts {
             self.unmapped_events,
             self.events,
             100.0 * self.unmapped_rate()
+        )?;
+        write!(
+            f,
+            ", {} opponent replies read from the search",
+            self.search_replies
         )
     }
 }
@@ -513,6 +547,7 @@ impl Bot {
             pending_self: None,
             carried_cfvs: None,
             action_luck_bb: 0.0,
+            search_memo: None,
         }
     }
 
@@ -628,7 +663,9 @@ impl Bot {
 
         self.tracking.events += 1;
         if let MapOutcome::Index(idx) = mapped {
-            self.update_range(hs, seat, idx);
+            if self.update_range(hs, seat, idx) {
+                self.tracking.search_replies += 1;
+            }
             hs.hand.apply(&self.game, idx);
         } else {
             // Post-cap aggression: no abstract node, so the range update for
@@ -651,7 +688,9 @@ impl Bot {
     /// blueprint for ourselves keeps every hand that takes this action 5% of
     /// the time in our range, although we never take it with that hand — and
     /// the river re-solve then defends, and bluffs, a range we do not hold.
-    fn update_range(&self, hs: &mut HandState, seat: usize, action_index: u8) {
+    ///
+    /// Returns whether the likelihoods came from the search ([`SearchMemo`]).
+    fn update_range(&self, hs: &mut HandState, seat: usize, action_index: u8) -> bool {
         let n = hs.hand.actions(&self.game).len();
         // Combos sharing a card with the visible board must never reach the
         // hand indexer (a duplicated card yields a garbage canonical index).
@@ -664,6 +703,13 @@ impl Bot {
         }
         let ours = seat == hs.my_seat;
         let floor = if !ours && gs.street >= 1 { self.cfg.opp_range_floor } else { 0.0 };
+        // An opponent reply inside the round we searched: the search's strategy.
+        let history = hs.hand.state().history();
+        let memo = hs
+            .search_memo
+            .as_ref()
+            .filter(|m| !ours && m.street == gs.street && history.len() >= m.root_len);
+        let mut from_search = false;
         let mut likelihood = vec![1.0; NUM_COMBOS];
         for (i, l) in likelihood.iter_mut().enumerate() {
             if hs.ranges[seat].probs[i] <= 0.0 {
@@ -674,6 +720,16 @@ impl Bot {
                 *l = 0.0;
                 continue;
             }
+            if let Some(p) = memo.and_then(|m| {
+                let path = &history[m.root_len..];
+                m.strategy.get(&subgame_info_key(seat, [a, b], &m.board, path))
+            }) {
+                if p.len() == n {
+                    *l = floor + (1.0 - floor) * p[action_index as usize];
+                    from_search = true;
+                    continue;
+                }
+            }
             let key = hs.hand.key_with_hole(&self.game, [a, b]);
             let probs = self.policy.probs_or_uniform(key, n);
             *l = if ours {
@@ -683,6 +739,7 @@ impl Bot {
             };
         }
         hs.ranges[seat].update_if_supported(&likelihood);
+        from_search
     }
 }
 
