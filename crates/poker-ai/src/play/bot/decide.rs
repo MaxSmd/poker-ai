@@ -45,7 +45,7 @@ impl Bot {
         let idx = self.choose(DecisionPath::Blueprint, parsed.street, &played, &moves);
         let mv = moves[idx];
 
-        self.update_range(hs, hs.my_seat, idx as u8);
+        let _ = self.update_range(hs, hs.my_seat, idx as u8);
         hs.hand.apply(&self.game, idx as u8);
         hs.pending_self = Some(Some(idx as u8));
         mv
@@ -111,6 +111,8 @@ impl Bot {
             };
             vector_search(&input, &self.policy, &cfg)
         };
+        let memo_root = (input.root.street, input.history.len(), input.root.board);
+        drop(input);
         if let Some(report) = &result.report {
             let cards = |cs: &[u8]| cs.iter().map(|&c| crate::play::cards::card_str(c)).collect::<Vec<_>>().join("");
             eprintln!("--- search: hole {} board {}\n{report}", cards(&hs.my_hole), cards(board));
@@ -146,6 +148,14 @@ impl Bot {
         }
         hs.ranges[hs.my_seat].update_if_supported(&likelihood);
 
+        // The opponent's replies this round are read with the search's
+        // strategy for them (see `SearchMemo`).
+        hs.search_memo = Some(super::SearchMemo {
+            street: memo_root.0,
+            root_len: memo_root.1,
+            board: memo_root.2,
+            strategy: result.strategy,
+        });
         // A search carries no CFVs: the next re-solve this hand bootstraps.
         hs.carried_cfvs = None;
         hs.hand.apply(&self.game, idx as u8);
