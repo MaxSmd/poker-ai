@@ -218,6 +218,9 @@ pub struct BotConfig {
     /// iteration walks the turn and river behind ~160 leaves, so the flop
     /// gets the larger share of the thinking time.
     pub search_flop_ms: u64,
+    /// Safe search (`VectorSearchConfig::safe`); `--search-unsafe` turns it
+    /// off for comparison.
+    pub search_safe: bool,
     /// Also search flop decisions with the vectorized search (on by
     /// default; `--no-search-flop` keeps the flop on the blueprint).  A flop
     /// iteration walks ~47k rest-of-hand nodes; at 3 s, 16 threads of the
@@ -260,6 +263,7 @@ impl Default for BotConfig {
             search_sampled: false,
             search_ms: 2_000,
             search_flop_ms: 6_000,
+            search_safe: true,
             search_flop: true,
             search_iters: 2_000,
             search_continuations: crate::resolving::depth_limited::CONTINUATIONS,

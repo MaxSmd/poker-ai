@@ -45,6 +45,7 @@ def main(path):
     searches, iters, ms = 0, [], []
     sums = {"hand": {}, "range": {}, "blueprint": {}}
     opp_allin_s, opp_allin_b = [], []
+    safe = []
     ks = None
     reply = None
     for line in open(path):
@@ -65,6 +66,8 @@ def main(path):
             for name, part in (("range", s), ("blueprint", b)):
                 for k, v in bucket(vec(part), ks).items():
                     sums[name][k] = sums[name].get(k, 0) + v
+        elif line.startswith("  safe:"):
+            safe.append(float(line.split()[1]))
         elif line.startswith("  after our"):
             m = re.search(r"opponent \[(.*)\]", line)
             reply = kinds(m.group(1).split()) if m and "Raise" in line.split(",")[0] else None
@@ -85,6 +88,8 @@ def main(path):
     if opp_allin_s:
         print(f"opponent shoves after our bets: search {sum(opp_allin_s) / len(opp_allin_s):.3f}, "
               f"blueprint {sum(opp_allin_b) / len(opp_allin_b):.3f}")
+    if safe:
+        print(f"safe search: {sum(safe) / len(safe):.2f} of the opponent's range takes its blueprint value (avg)")
     street = next((a.split("=", 1)[1] for a in sys.argv[2:] if a.startswith("--street=")), "flop")
     target = {"flop": 0.15, "turn": 0.30}[street]
     lead = (sums["hand"].get("bet", 0) + sums["hand"].get("allin", 0)) / searches
