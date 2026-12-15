@@ -105,6 +105,7 @@ impl Bot {
                 })),
                 continuations: self.cfg.search_continuations,
                 bias: self.cfg.search_bias,
+                safe: self.cfg.search_safe,
                 seed,
                 debug: self.cfg.search_debug,
                 ..Default::default()

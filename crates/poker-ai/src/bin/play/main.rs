@@ -60,6 +60,8 @@
 //!                      is range-vectorized Linear CFR (resolving::vector_search)
 //!                      (flop and turn; --no-search-flop: turn only)
 //!   --search-flop-ms=N time per flop search in ms (default 6000)
+//!   --search-unsafe    search without the safety gadget (each opponent hand
+//!                      capped at its blueprint value), for comparison
 //!   --search-sampled   the old per-hand sampled search instead (flop + turn)
 //!   --search-iters=N   MCCFR iterations per sampled search (default 2000)
 //!   --search-k=K       continuation strategies per player at a leaf, 1-4
@@ -108,7 +110,7 @@ const BOT_FLAGS: &[&str] = &[
     "data", "policy", "stack-bb", "cap", "no-resolve", "resolve-turn", "no-resolve-turn", "resolve-flop", "no-resolve-flop",
     "turn-full-river", "runout-sample", "no-continual", "iters", "turn-iters", "river-cap",
     "continuations", "purify", "opp-range-floor", "search", "no-search", "search-iters", "search-k", "search-bias",
-    "search-opp-only", "search-debug", "search-ms", "search-flop-ms", "no-search-flop", "search-sampled", "seed",
+    "search-opp-only", "search-debug", "search-ms", "search-flop-ms", "search-unsafe", "no-search-flop", "search-sampled", "seed",
 ];
 
 /// `--cap=N` or `--cap=P,F,T,R` (default 3).  Unlike [`flag`], a value that
@@ -288,6 +290,7 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
         search_sampled: args.iter().any(|a| a == "--search-sampled"),
         search_ms: strict_flag(args, "search-ms").unwrap_or(2_000),
         search_flop_ms: strict_flag(args, "search-flop-ms").unwrap_or(6_000),
+        search_safe: !args.iter().any(|a| a == "--search-unsafe"),
         search_flop: !args.iter().any(|a| a == "--no-search-flop"),
         search_iters: strict_flag(args, "search-iters").unwrap_or(2_000),
         search_continuations: strict_flag(args, "search-k").unwrap_or(4usize).clamp(1, 4),

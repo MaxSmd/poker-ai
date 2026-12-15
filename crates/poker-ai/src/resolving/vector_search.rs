@@ -101,6 +101,14 @@ pub struct VectorSearchConfig {
     /// `prune` times its payoff to the hand.  `0` prunes only exact zeros,
     /// which is exact.
     pub prune: f64,
+    /// Safe search (Brown & Sandholm's safe subgame solving, the re-solving
+    /// gadget): each opponent hand may decline the searched game and take
+    /// its value under the blueprint instead, so the search gains only
+    /// where it can do so without giving any opponent hand more than the
+    /// blueprint did.  Unsafe, the search optimized against a blueprint-like
+    /// opponent: +44 bb/100 against the blueprint itself, −32 ± 21 against
+    /// Slumbot.
+    pub safe: bool,
     pub seed: u64,
     /// Fill [`SearchResult::report`].
     pub debug: bool,
@@ -117,6 +125,7 @@ impl Default for VectorSearchConfig {
             discount: Discount::LINEAR,
             warm: 20,
             prune: 1e-3,
+            safe: true,
             seed: 1,
             debug: false,
         }
@@ -259,6 +268,13 @@ struct Search<'a, P: ContinuationPolicy> {
     /// Rest-of-hand walk work, for the debug report: decision nodes,
     /// terminals and blueprint rows looked up.
     walked: [AtomicU64; 3],
+    /// The blueprint as a strategy over this tree: every decision row at the
+    /// blueprint and every leaf on the unbiased continuation.  Valued each
+    /// iteration for the safe search's per-hand reference.
+    bp_sigma: Vec<f64>,
+    /// Safe search: per opponent hand, the gadget's regrets for taking its
+    /// blueprint value (`[0]`) or playing the searched game (`[1]`).
+    gadget: Vec<[f64; 2]>,
 }
 
 /// Run the search and return the searcher's root strategy.
@@ -289,6 +305,7 @@ pub fn vector_search<P: ContinuationPolicy>(
             strategy: d.strategy_weight(clock),
         };
         for p in 0..2 {
+            s.refresh_sigma();
             s.iterate(p, &w, &chance);
         }
     }
@@ -314,6 +331,8 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             runout: PreparedRunout::new(root.root.board),
             round: 0,
             walked: Default::default(),
+            bp_sigma: Vec::new(),
+            gadget: Vec::new(),
         };
         let mut size = 0;
         s.build(
@@ -339,7 +358,64 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             }
         }
         s.warm_start(root.root.pot as f64 / s.big_blind);
+        s.init_safety(root.root.pot as f64 / s.big_blind);
         s
+    }
+
+    /// The safe search's blueprint strategy and gadget.  The gadget starts on
+    /// playing the searched game, at the size of the warm start's regrets,
+    /// so the opponent first takes its blueprint value only where the search
+    /// has driven a hand below it.
+    fn init_safety(&mut self, pot_bb: f64) {
+        if !self.cfg.safe {
+            return;
+        }
+        let k = self.k();
+        let visible: Vec<u8> = self.board5.iter().copied().filter(|&c| c != NO_CARD).collect();
+        let mut bp = vec![0.0; self.regrets.len()];
+        for node in &self.nodes {
+            match &node.kind {
+                Kind::Decision { player, width, actions, history, at, .. } => {
+                    for h in 0..NUM_COMBOS {
+                        let row = &mut bp[at + h * width..at + (h + 1) * width];
+                        if self.ranges[*player][h] <= 0.0 {
+                            row.fill(1.0 / *width as f64);
+                            continue;
+                        }
+                        let key = self.game.key_for(*player, cards(h), &visible, history);
+                        self.policy.probs_into(key, actions, row);
+                    }
+                }
+                Kind::Leaf { choice, .. } => {
+                    for &at in choice {
+                        for h in 0..NUM_COMBOS {
+                            bp[at + h * k] = 1.0;
+                        }
+                    }
+                }
+                Kind::Fold { .. } => {}
+            }
+        }
+        self.bp_sigma = bp;
+        let hero_mass: f64 = self.ranges[self.hero].iter().sum();
+        let follow = pot_bb * hero_mass * self.cfg.warm as f64 / 2.0;
+        self.gadget = vec![[0.0, follow]; NUM_COMBOS];
+    }
+
+    /// The gadget's current probability of each opponent hand playing the
+    /// searched game.
+    fn follow(&self) -> Vector {
+        self.gadget
+            .iter()
+            .map(|&[t, f]| {
+                let (t, f) = (t.max(0.0), f.max(0.0));
+                if t + f > 0.0 {
+                    f / (t + f)
+                } else {
+                    0.5
+                }
+            })
+            .collect()
     }
 
     /// Seed every root-round decision at the blueprint as `warm` prior
@@ -519,17 +595,57 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
         &self.sigma[at..at + width]
     }
 
-    /// One alternating discounted-CFR update for traverser `p`: reaches
-    /// top-down, leaf values (in parallel — the expensive part), then values
-    /// and `p`'s regret updates bottom-up.  (Simultaneous updates would need
-    /// half the leaf walks, but converged far worse: at 57 iterations a flop
-    /// range that alternating updates put at 96% check stayed at 79%.)
-    #[allow(clippy::needless_range_loop)] // indexes several per-hand arrays together
+    /// One alternating discounted-CFR update for traverser `p` (on the
+    /// current `sigma`).  Safe, the opponent's root reach is thinned by the
+    /// gadget, and the opponent's update also values the blueprint on the
+    /// same runout and updates the gadget: per hand, the blueprint's value
+    /// against the searched game's.
     fn iterate(&mut self, p: usize, w: &Weights, chance: &Chance) {
+        if !self.cfg.safe {
+            self.traverse(p, Some(w), chance, None);
+            return;
+        }
+        let opp = 1 - self.hero;
+        let follow = self.follow();
+        let reference = (p == opp).then(|| {
+            std::mem::swap(&mut self.sigma, &mut self.bp_sigma);
+            let v = self.traverse(p, None, chance, None);
+            std::mem::swap(&mut self.sigma, &mut self.bp_sigma);
+            v
+        });
+        let searched = self.traverse(p, Some(w), chance, Some(&follow));
+        if let Some(blueprint) = reference {
+            for h in 0..NUM_COMBOS {
+                if self.ranges[opp][h] <= 0.0 {
+                    continue;
+                }
+                let (b, s, f) = (blueprint[h], searched[h], follow[h]);
+                let ev = (1.0 - f) * b + f * s;
+                let [t, fo] = &mut self.gadget[h];
+                *t = w.decay(*t) + b - ev;
+                *fo = w.decay(*fo) + s - ev;
+            }
+        }
+    }
+
+    /// One traversal for `p`: reaches top-down, leaf values (in parallel —
+    /// the expensive part), then values bottom-up, with `p`'s regret and
+    /// strategy updates when `w` is given.  `follow` thins the opponent's
+    /// root reach (the safe search's gadget).  Returns `p`'s counterfactual
+    /// values at the root.  (Simultaneous updates would need half the leaf
+    /// walks, but converged far worse: at 57 iterations a flop range that
+    /// alternating updates put at 96% check stayed at 79%.)
+    #[allow(clippy::needless_range_loop)] // indexes several per-hand arrays together
+    fn traverse(&mut self, p: usize, w: Option<&Weights>, chance: &Chance, follow: Option<&[f64]>) -> Vector {
         let n = self.nodes.len();
-        self.refresh_sigma();
         let mut reach: Vec<Option<[Vector; 2]>> = vec![None; n];
-        reach[0] = Some(self.ranges.clone());
+        let mut root = self.ranges.clone();
+        if let Some(f) = follow {
+            for (r, &f) in root[1 - self.hero].iter_mut().zip(f) {
+                *r *= f;
+            }
+        }
+        reach[0] = Some(root);
         // Nodes are built in pre-order, so a parent always precedes its children.
         for id in 0..n {
             let Kind::Decision { player, width, children, at, .. } = &self.nodes[id].kind else {
@@ -583,6 +699,7 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
                             let sigma = &self.sigma[at + h * k..at + (h + 1) * k];
                             let v: f64 = (0..k).map(|c| sigma[c] * vals[seat][c][h]).sum();
                             out[seat][h] = v;
+                            let Some(w) = w else { continue };
                             for c in 0..k {
                                 let i = at + h * k + c;
                                 self.regrets[i] = w.decay(self.regrets[i]) + vals[seat][c][h] - v;
@@ -607,9 +724,7 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
                         let sigma = &self.sigma[at + h * width..at + (h + 1) * width];
                         let v: f64 = (0..width).map(|a| sigma[a] * kids[a][pl][h]).sum();
                         out[pl][h] = v;
-                        if pl != p {
-                            continue;
-                        }
+                        let Some(w) = w.filter(|_| pl == p) else { continue };
                         for a in 0..width {
                             let i = at + h * width + a;
                             self.regrets[i] = w.decay(self.regrets[i]) + kids[a][pl][h] - v;
@@ -620,6 +735,12 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
                 }
             };
             value[id] = Some(v);
+        }
+        let [v0, v1] = value[0].take().unwrap();
+        if p == 0 {
+            v0
+        } else {
+            v1
         }
     }
 
@@ -1047,6 +1168,17 @@ impl<'a, P: ContinuationPolicy> Search<'a, P> {
             elapsed.as_millis(),
             labels(actions)
         );
+        if self.cfg.safe {
+            let opp = 1 - self.hero;
+            let follow = self.follow();
+            let mass: f64 = self.ranges[opp].iter().sum();
+            let out_mass: f64 = self.ranges[opp].iter().zip(&follow).map(|(r, f)| r * (1.0 - f)).sum();
+            let _ = writeln!(
+                out,
+                "  safe: {:.2} of the opponent's range takes its blueprint value",
+                out_mass / mass.max(f64::MIN_POSITIVE)
+            );
+        }
         let per = |i: usize| self.walked[i].load(Relaxed) / iterations.max(1);
         let _ = writeln!(
             out,
@@ -1158,7 +1290,7 @@ mod tests {
     use crate::resolving::belief_state::BeliefState;
     use crate::validation::resolving::leaf_eval::CheckdownLeafEval;
     use crate::validation::resolving::subgame::Subgame;
-    use crate::validation::solver::best_response::exploitability;
+    use crate::validation::solver::best_response::{best_response_value, exploitability};
     use poker_core::make_card;
     use poker_core::state::MAX_PLAYERS;
 
@@ -1265,12 +1397,13 @@ mod tests {
             iterations: 4_000,
             time_limit: None,
             continuations: 1,
+            safe: false,
             ..Default::default()
         };
         let res = vector_search(&input, &Passive, &cfg);
 
         let leaf = CheckdownLeafEval::new();
-        let oracle = Subgame::new(root, &beliefs, &leaf);
+        let oracle = Subgame::new(root.clone(), &beliefs, &leaf);
         let expl = exploitability(&oracle, &res.strategy);
         println!("vector search, check-down continuation: {expl:.4} bb exploitable in the oracle");
         assert!(
@@ -1278,6 +1411,23 @@ mod tests {
             "vector search should be near-optimal in the oracle game, got {expl}"
         );
         assert!((res.hero.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+
+        // Safe: the opponent's best response gains nothing against the
+        // searched strategy that it did not gain against the blueprint (here
+        // a passive one, so exploitable), and the search still improves on
+        // it.
+        let opp = 1 - me;
+        let blueprint = vector_search(
+            &input,
+            &Passive,
+            &VectorSearchConfig { iterations: 0, min_iterations: 0, time_limit: None, continuations: 1, ..Default::default() },
+        );
+        let safe = vector_search(&input, &Passive, &VectorSearchConfig { safe: true, ..cfg });
+        let br = |strategy: &HashMap<u64, Vec<f64>>| best_response_value(&oracle, opp, strategy);
+        let (br_bp, br_safe, br_unsafe) = (br(&blueprint.strategy), br(&safe.strategy), br(&res.strategy));
+        println!("opponent best response: vs blueprint {br_bp:.4}, vs safe search {br_safe:.4}, vs unsafe {br_unsafe:.4}");
+        assert!(br_safe <= br_bp + 0.02, "safe search conceded {br_safe:.4} > blueprint's {br_bp:.4}");
+        assert!(br_safe < br_bp - 0.05, "safe search should still improve on a passive blueprint");
     }
 
     /// A deep flop with full ranges and K = 4: valid distributions for every
