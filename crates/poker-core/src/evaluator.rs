@@ -123,8 +123,8 @@ pub(crate) fn best_non_flush_rank(freq: &[u8; 13], rank_bits: u16) -> u32 {
     for r in (0..13u8).rev() {
         match freq[r as usize] {
             4 => { quad_rank = r; has_quads = true; }
-            3 => { if num_trips < 2 { trips[num_trips] = r; num_trips += 1; } }
-            2 => { if num_pairs < 3 { pairs[num_pairs] = r; num_pairs += 1; } }
+            3 if num_trips < 2 => { trips[num_trips] = r; num_trips += 1; }
+            2 if num_pairs < 3 => { pairs[num_pairs] = r; num_pairs += 1; }
             _ => {}
         }
     }
