@@ -29,7 +29,6 @@ cd "$(dirname "$0")/.." || exit 1
 LOG=${1:-data/hands_10k_turnbp.jsonl}
 BIN=./target/release/play
 OUT=${OUT:-"data/replay_search_$(date +%Y%m%d_%H%M)"}
-ITERS=${ITERS:-2000}
 
 # The flop round is finished once its summary says how it ended.  (Not
 # pgrep: a tmux server keeps the command line it was started with, so a
@@ -56,7 +55,7 @@ SPOTS="flop_cbet flop_defend turn_lead turn_defend"
 
 for name in default search; do
     flags="--no-search --resolve-flop"
-    [ "$name" = search ] && flags="--search --search-iters=$ITERS"
+    [ "$name" = search ] && flags="--search"
     for spot in $SPOTS; do
         printf '=== %s  START  %-8s %-12s %s\n' "$(date +%H:%M:%S)" "$name" "$spot" "$flags"
         # shellcheck disable=SC2086  # flags is a word list
@@ -95,7 +94,7 @@ python3 -c "import sys; sys.exit(0 if float('$SECS') <= 5.0 else 1)" || WIN=no
 [ "$WIN" = yes ] || exit 0
 
 printf '=== %s  START  slumbot 10000 --search\n' "$(date +%H:%M:%S)"
-nice -n 19 "$BIN" slumbot 10000 --cap=2 --search --search-iters="$ITERS" \
+nice -n 19 "$BIN" slumbot 10000 --cap=2 --search \
     --log-hands="$OUT/hands_10k_search.jsonl" > "$OUT/slumbot_10k_search.log" 2>&1
 printf '=== %s  DONE   slumbot  exit %d\n' "$(date +%H:%M:%S)" "$?"
 {

@@ -31,12 +31,15 @@
 //! filtered by card removal (board + our own hole cards).
 
 mod decide;
+mod river_check;
 #[cfg(test)]
 mod tests;
 
-use crate::games::blueprint::BlueprintHoldem;
+pub use river_check::{RiverCheck, RIVER_ARMS};
+
+use crate::games::blueprint::{BlueprintHoldem, BlueprintState};
 use crate::play::policy::CompactPolicy;
-use crate::play::protocol::{parse_action, Event, Parsed};
+use crate::play::protocol::{parse_action, Event, EventKind, Parsed};
 use crate::play::tracker::{AbstractHand, MapOutcome, RealMove};
 use crate::resolving::belief_state::{combo_cards, BeliefState, NUM_COMBOS};
 use crate::resolving::vector_cfr::subgame_info_key;
@@ -167,6 +170,23 @@ pub struct BotConfig {
     /// a frozen range, which never raises.  Off only for the blueprint-only
     /// ablation (`--no-resolve`), which must not re-solve anything.
     pub resolve_desynced: bool,
+    /// Root river re-solves at the opponent's last decision instead of ours
+    /// ([`VectorCfr::after_opponent`](crate::resolving::vector_cfr::VectorCfr::after_opponent)),
+    /// so that the solve works out which hands bet instead of trusting the
+    /// blueprint.  On one river with a solved one-raise blueprint, facing a
+    /// half-pot bet (`Bot::river_check`): trusting, we raised 47% and gave
+    /// a best response 1.21 bb of a 4 bb pot; from the opponent's decision 21%
+    /// and 0.05 bb; with [`Self::river_gadget`] too, 19% and 0.05 bb.  In the
+    /// Slumbot logs the trusting solve raised 40% there, Slumbot 15%.
+    /// `--river-trusting` turns both off.
+    pub river_from_reply: bool,
+    /// Hold the opponent to its blueprint value in the river's first re-solve
+    /// ([`blueprint_values`](crate::resolving::blueprint_values)); later ones
+    /// carry their values from it ([`Self::continual`]).  What it buys is
+    /// protection when the opponent does not arrive with the range we track:
+    /// in the same measurement, with that range badly wrong, 0.11 bb given
+    /// away against 0.42 without.
+    pub river_gadget: bool,
     /// Purification: drop actions below this probability, renormalize, then
     /// sample (`0.0` = sample the raw mixed strategy).
     pub purify: f64,
@@ -181,36 +201,16 @@ pub struct BotConfig {
     pub opp_range_floor: f64,
     /// Play flop and turn decisions by depth-limited search with blueprint
     /// continuation strategies at the leaves
-    /// ([`crate::resolving::depth_limited`]) instead of the vectorized
-    /// resolve or the blueprint.  Only where the abstract mirror is in sync —
-    /// the search runs in the blueprint's own game; anything else falls back
-    /// to the usual path.  **Off by default** (`--search` turns it on): it
-    /// fixed the four spots it was replayed on but turned the big blind
-    /// hyper-aggressive in play (flop lead 53%, check-raise 51%; Slumbot 16%
-    /// and 7%), and more iterations did not cure that.
+    /// ([`crate::resolving::vector_search`]) instead of the resolver or the
+    /// blueprint.  Only where the abstract mirror is in sync — the search
+    /// runs in the blueprint's own game; anything else falls back to the
+    /// usual path.  Off by default (`--search` turns it on).
     ///
-    /// Measured by replaying 600 logged spots each from a 10k-hand Slumbot
-    /// log (`scripts/replay_search.sh`, 2026-10), against Slumbot's own
-    /// frequencies in the same spots:
-    ///
-    /// ```text
-    ///                               before   search   Slumbot
-    ///   flop c-bet (we bet)          0.28     0.54     0.58
-    ///   flop vs a bet (we fold)      0.56     0.45     0.49
-    ///   turn lead (we bet)           0.19     0.42     0.33
-    ///   turn vs a lead (we fold)     0.39     0.43     0.35
-    /// ```
-    ///
-    /// at 0.12 s per decision with the 16 GB blueprint at 2000 iterations.
-    ///
-    /// That was the per-hand sampled search, now `search_sampled`.  By
-    /// default `--search` runs the range-vectorized search
-    /// ([`crate::resolving::vector_search`]), Pluribus's form: every hand of
-    /// both ranges is trained every iteration, so the range-wide strategy is
-    /// no longer noise.
+    /// Against Slumbot (luck-adjusted bb/100, the 20B-iteration blueprint,
+    /// 2026-12): safe search −6.8 ± 22.0 over 20k hands, the blueprint alone
+    /// −19.6 ± 27 over 10k, and the search without its gadget
+    /// ([`Self::search_safe`]) −32.2 ± 21.2 and −33.6 ± 24.1.
     pub search: bool,
-    /// Use the old per-hand sampled search instead of the vectorized one.
-    pub search_sampled: bool,
     /// Time budget per vectorized turn search, in milliseconds.  The turn
     /// converges within ~50 iterations (2 s on halle buys ~65).
     pub search_ms: u64,
@@ -229,15 +229,12 @@ pub struct BotConfig {
     /// (blueprint 0.10, Slumbot 0.15), all-in 0.03, opponent shoves after
     /// our bets 0.029.  Budget: `search_flop_ms`.
     pub search_flop: bool,
-    /// MCCFR iterations per search.
-    pub search_iters: u64,
     /// Continuation strategies per player at a search leaf (4, or 1 for the
-    /// blueprint alone), how strongly the biased ones lean, and whether we
-    /// choose ours too — see `resolving::depth_limited::SearchConfig`.
+    /// blueprint alone) and how strongly the biased ones lean — see
+    /// [`VectorSearchConfig`](crate::resolving::vector_search::VectorSearchConfig).
     pub search_continuations: usize,
     pub search_bias: f64,
-    pub search_searcher_chooses: bool,
-    /// Print each search's root account (`SearchConfig::debug`) to stderr.
+    /// Print each search's root account (`VectorSearchConfig::debug`) to stderr.
     pub search_debug: bool,
     /// Seed for the agent's action sampling and bet-mapping randomization.
     pub seed: u64,
@@ -257,25 +254,34 @@ impl Default for BotConfig {
             runout_sample: 64,
             continual: true,
             resolve_desynced: true,
+            river_from_reply: true,
+            river_gadget: true,
             purify: 0.1,
             opp_range_floor: 0.0,
             search: false,
-            search_sampled: false,
             search_ms: 2_000,
             search_flop_ms: 6_000,
             search_safe: true,
             search_flop: true,
-            search_iters: 2_000,
-            search_continuations: crate::resolving::depth_limited::CONTINUATIONS,
+            search_continuations: crate::resolving::vector_search::CONTINUATIONS,
             search_bias: 5.0,
-            search_searcher_chooses: true,
             search_debug: false,
             seed: 1,
         }
     }
 }
 
+/// The opponent's last river decision, as it stood before it acted.
+#[derive(Clone)]
+struct Reply {
+    ranges: [BeliefState; 2],
+    /// The mirror's node there (`None` once desynced).
+    node: Option<BlueprintState>,
+    action: EventKind,
+}
+
 /// Per-hand state.
+#[derive(Clone)]
 pub struct HandState {
     /// Slumbot position (0 = big blind, 1 = small blind).
     my_pos: u8,
@@ -308,6 +314,8 @@ pub struct HandState {
     /// while removing the variance of our own mixing.  Blueprint decisions
     /// have no per-action values and contribute nothing (also unbiased).
     action_luck_bb: f64,
+    /// The opponent's last river action, for rooting our re-solve before it.
+    reply: Option<Reply>,
     /// The opponent's strategy from our last search this street, for
     /// reading its replies (see [`SearchMemo`]).
     search_memo: Option<SearchMemo>,
@@ -325,6 +333,7 @@ pub struct HandState {
 /// river shoves with the best of it twice as often (weak hands among called
 /// shoves 44%, blueprint lines 19%), and the search lost −32 ± 21 bb/100
 /// where the blueprint lost ~4.
+#[derive(Clone)]
 pub(crate) struct SearchMemo {
     /// The abstract street searched and the history length at its root:
     /// a node's path in the search tree is the history past that.
@@ -417,7 +426,7 @@ pub struct TrackingCounts {
     /// Total decisions we were asked for.
     pub decisions: u64,
     /// Opponent actions read with our search's strategy for them
-    /// ([`SearchMemo`]) instead of the blueprint's.
+    /// (`SearchMemo`) instead of the blueprint's.
     pub search_replies: u64,
 }
 
@@ -551,6 +560,7 @@ impl Bot {
             pending_self: None,
             carried_cfvs: None,
             action_luck_bb: 0.0,
+            reply: None,
             search_memo: None,
         }
     }
@@ -582,12 +592,12 @@ impl Bot {
             desynced && self.cfg.resolve_desynced && parsed.street > 0 && board_matches(parsed.street, board);
         // The vectorized search covers the turn; the flop only with
         // `search_flop` (an exact flop search affords a handful of iterations).
-        let search_street = parsed.street == 2 || (parsed.street == 1 && (self.cfg.search_flop || self.cfg.search_sampled));
+        let search_street = parsed.street == 2 || (parsed.street == 1 && self.cfg.search_flop);
         let search = self.cfg.search && !desynced && search_street && board_matches(parsed.street, board);
         let mv = if search {
             self.decide_search(hs, &parsed, board)
         } else if self.should_resolve(parsed.street, board) || resolve_desynced {
-            self.decide_resolve(hs, &parsed, board)
+            self.decide_resolve(hs, action_str, &parsed, board)
         } else {
             self.decide_blueprint(hs, &parsed, board)
         };
@@ -642,6 +652,14 @@ impl Bot {
         // decision time.
         if ev.pos == hs.my_pos && hs.pending_self.take().is_some() {
             return;
+        }
+
+        if ev.street == 3 && ev.pos != hs.my_pos {
+            hs.reply = Some(Reply {
+                ranges: hs.ranges.clone(),
+                node: hs.hand.expects(&self.game, seat, ev.street).then(|| hs.hand.state().clone()),
+                action: ev.kind,
+            });
         }
 
         // Desync guard: only translate events the abstract game has a node for.

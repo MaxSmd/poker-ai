@@ -474,6 +474,52 @@ mod tests {
         assert!(aa > 0.9 && aa > trash, "atomic chart shape: AA {aa} vs 72o {trash}");
     }
 
+    /// Pruning in the atomic trainer skips work without hurting the solution:
+    /// fewer nodes for the same iterations, exploitability no worse beyond
+    /// estimator noise — and a threshold nothing reaches changes nothing.
+    #[test]
+    fn atomic_pruning_saves_nodes_and_still_converges() {
+        use crate::evaluation::exploitability::push_fold_exploitability;
+        use crate::solver::pruning::SampledPruning;
+        let iters = 1_000_000;
+        let cfg = || PushFoldHoldem::new(40, 2, 1, 0);
+        let schedule = Variant::Dcfr(Discount { alpha: 1.5, beta: 0.5, gamma: 2.0 });
+        let train = |threshold: Option<f64>, iters: u64, threads: usize| {
+            let mut s = SoaMccfr::<PushFoldHoldem>::with_seed(cfg(), schedule, 1).with_baseline();
+            if let Some(threshold) = threshold {
+                s = s.with_atomic_pruning(SampledPruning { threshold, start: iters / 5 });
+            }
+            s.train_atomic(iters, threads);
+            s
+        };
+        let (plain, pruned) = (train(None, iters, 4), train(Some(200.0), iters, 4));
+        assert!(
+            pruned.nodes_visited() < plain.nodes_visited(),
+            "pruning never fired: {} vs {} nodes",
+            pruned.nodes_visited(),
+            plain.nodes_visited()
+        );
+        let expl = |s| push_fold_exploitability(&cfg(), &export_soa(s), 200_000, 9);
+        let (e_plain, e_pruned) = (expl(&plain), expl(&pruned));
+        println!("nodes {} -> {}, exploitability {e_plain:.4} -> {e_pruned:.4} bb", plain.nodes_visited(), pruned.nodes_visited());
+        assert!(e_pruned < e_plain + 0.03, "pruned {e_pruned} bb materially worse than unpruned {e_plain} bb");
+
+        // One thread is deterministic, so "changes nothing" is exact.
+        let (a, b) = (train(None, 20_000, 1), train(Some(1e12), 20_000, 1));
+        assert_eq!(a.nodes_visited(), b.nodes_visited());
+        for i in 0..a.capacity() {
+            assert_eq!(a.average_strategy_at(i), b.average_strategy_at(i));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "beta > 0")]
+    fn atomic_pruning_refuses_a_schedule_where_it_cannot_fire() {
+        use crate::solver::pruning::SampledPruning;
+        let _ = SoaMccfr::<PushFoldHoldem>::new(PushFoldHoldem::new(40, 2, 1, 0), Variant::Dcfr(Discount::RECOMMENDED))
+            .with_atomic_pruning(SampledPruning { threshold: 100.0, start: 0 });
+    }
+
     /// `--no-baseline`: without control variates the f32 table has no
     /// baseline array at all — a third less memory — so every training path
     /// must run without touching one, still converge, and survive a

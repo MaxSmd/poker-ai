@@ -36,7 +36,32 @@ pub(super) fn capped_legal(gs: &GameState, raises: u32, raise_cap: u32) -> Vec<A
         .collect()
 }
 
+/// `menu` with the opponent's `observed` action in it.  A real bet replaces the
+/// menu sizes within 5% of the pot of it — two near-identical bets would only
+/// split its range arbitrarily — and joins in size order otherwise.
+fn with_observed(mut menu: Vec<Action>, gs: &GameState, observed: Action) -> Vec<Action> {
+    if let Action::Raise(to) = observed {
+        let near = (gs.pot + gs.current_bet) / 20;
+        menu.retain(|a| !matches!(a, Action::Raise(l) if l.abs_diff(to) <= near));
+        let at = menu
+            .iter()
+            .position(|a| matches!(a, Action::Raise(l) if *l > to) || matches!(a, Action::AllIn))
+            .unwrap_or(menu.len());
+        menu.insert(at, observed);
+    }
+    menu
+}
+
 impl VectorCfr {
+    /// The actions at the node `path` leads to.
+    pub(super) fn menu(&self, gs: &GameState, raises: u32, path: &[u8]) -> Vec<Action> {
+        let menu = capped_legal(gs, raises, self.raise_cap);
+        match self.observed {
+            Some(observed) if path.is_empty() => with_observed(menu, gs, observed),
+            _ => menu,
+        }
+    }
+
     pub(super) fn build(&mut self, gs: GameState, history: Vec<u8>, raises: u32, prep: usize) -> usize {
         // A node is a leaf when the hand ends (fold / river showdown) or when the
         // current street wants a board card the resolve root does not have — the
@@ -85,7 +110,7 @@ impl VectorCfr {
         }
 
         let player = gs.current_player();
-        let acts = capped_legal(&gs, raises, self.raise_cap);
+        let acts = self.menu(&gs, raises, &history);
         let mut children = Vec::with_capacity(acts.len());
         for (i, &act) in acts.iter().enumerate() {
             let old_bet = gs.current_bet;

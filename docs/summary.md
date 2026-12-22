@@ -5,12 +5,29 @@ following the Libratus/DeepStack architecture: a coarse
 **blueprint strategy** trained offline by Monte-Carlo CFR over a card and
 betting abstraction, refined at play time by **depth-limited continual
 re-solving** with a counterfactual-value gadget. It plays the public
-[Slumbot](https://www.slumbot.com) benchmark over its HTTP API at 200 bb and
-currently beats it.
+[Slumbot](https://www.slumbot.com) benchmark over its HTTP API at 200 bb; its
+current result is a small loss that is not statistically distinguishable from
+break-even.
 
-## Headline results
+## Current results
 
-All figures below come from **one** blueprint run — 200 bb, cap-3, `--soa
+Slumbot, 200 bb, luck-adjusted bb/100 ± 95% CI (2026-12). The blueprint is
+`data/bp_fine`: caps 3,3,2,1, 12000/12000/1200 buckets, DCFR (1.5, 0.5, 2), no
+baseline.
+
+| Agent | Hands | Result |
+|---|---|---|
+| **20B-iteration blueprint + safe flop/turn search** (`--search`) | 20k | **−6.8 ± 22.0** |
+| the same search without its safety gadget (two matches) | — | −32.2 ± 21.2, −33.6 ± 24.1 |
+| 20B blueprint, no search | 10k | −19.6 ± 27 |
+| 10B blueprint, no search | 40k | −4 ± 14 |
+
+These intervals overlap: safe search is kept because it did at least as well as
+its own blueprint, not because it is proven better.
+
+## First blueprint run
+
+All figures below come from **one** earlier blueprint run — 200 bb, cap-3, `--soa
 --atomic`, 3×10⁹ iterations — and describe that artifact, not the current
 defaults in `cluster` / `train`, which have moved since.
 
@@ -94,7 +111,7 @@ Every component is gated against an independently derived ground truth.
   abstraction.** Slumbot's published figures are ~6M betting sequences and 5.7B
   info sets against this system's 517K and 464M — 11.6× apart on sequences but
   only ~2.5× on buckets. Matching it by table size implies ~270 GB; real-time
-  re-solving closes the same gap inside a 32 GB budget, and does so while winning.
+  re-solving aims to close the same gap inside a 32 GB budget.
 - **Coarse river buckets are cheap when the river is re-solved.** A static bot
   must play the river from its blueprint; this one solves it live, so abstraction
   budget belongs on the streets that are *not* re-solved.
@@ -111,7 +128,7 @@ Every component is gated against an independently derived ground truth.
 
 ## Limits
 
-The headline match result is not statistically significant on its own
+These describe the first run above. Its match result is not statistically significant on its own
 (+7.9 ± 26.0 crosses zero), and 62 stack-off hands (0.6%) account for 194% of
 net winnings; the preflop sub-lines are the statistically conclusive part. Turn
 and flop re-solving are implemented, tested, and wired but off by default —

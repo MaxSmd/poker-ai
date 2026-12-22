@@ -75,10 +75,14 @@
 //!   cargo run --release --example bench_discount -- deep                # larger budgets, 12 and 20 bb
 //!   cargo run --release --example bench_discount -- baseline            # production schedule, with
 //!   cargo run --release --example bench_discount -- baseline no-baseline
+//!   cargo run --release --example bench_discount -- prune [leduc|4bb|12bb]   # atomic pruning thresholds
 
-use poker_ai::games::Game;
+use std::collections::HashMap;
+
+use poker_ai::games::{CursorGame, Game, IndexedGame};
 use poker_ai::solver::dcfr::Discount;
-use poker_ai::solver::mccfr::Mccfr;
+use poker_ai::solver::mccfr::{Mccfr, SoaMccfr};
+use poker_ai::solver::pruning::SampledPruning;
 use poker_ai::solver::variant::Variant;
 use poker_ai::validation::games::leduc::Leduc;
 use poker_ai::validation::games::nlhe::{Deal, HeadsUpHoldem};
@@ -139,6 +143,137 @@ fn run<G: Game>(mk: &dyn Fn() -> G, variant: Variant, budgets: &[u64], seeds: u6
     out
 }
 
+/// An exactly solvable game dressed as an [`IndexedGame`], so the production
+/// trainer (`SoaMccfr::train_atomic`) can run on it: the cursor is the path of
+/// cloned states and the dense index an enumeration of the info sets.
+struct Indexed<G: Game> {
+    game: G,
+    index: HashMap<u64, usize>,
+    /// `(info key, action count)` by dense index.
+    sets: Vec<(u64, usize)>,
+}
+
+impl<G: Game> Indexed<G> {
+    fn new(game: G) -> Self {
+        let mut this = Self { index: HashMap::new(), sets: Vec::new(), game };
+        let mut todo = vec![Game::root(&this.game)];
+        while let Some(s) = todo.pop() {
+            if this.game.is_terminal(&s) {
+                continue;
+            }
+            if this.game.is_chance(&s) {
+                todo.extend(this.game.chance_outcomes(&s).into_iter().map(|(c, _)| c));
+                continue;
+            }
+            let (key, n) = (this.game.info_key(&s), this.game.num_actions(&s));
+            if !this.index.contains_key(&key) {
+                this.index.insert(key, this.sets.len());
+                this.sets.push((key, n));
+            }
+            todo.extend((0..n).map(|a| this.game.apply(&s, a)));
+        }
+        this
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Menu(usize);
+impl AsRef<[usize]> for Menu {
+    fn as_ref(&self) -> &[usize] {
+        &[0, 1, 2, 3, 4, 5, 6, 7][..self.0]
+    }
+}
+
+impl<G: Game> CursorGame for Indexed<G> {
+    type Cursor = Vec<G::State>;
+    type Action = usize;
+    type Actions = Menu;
+    fn num_players(&self) -> usize {
+        self.game.num_players()
+    }
+    fn root(&self) -> Vec<G::State> {
+        vec![self.game.root()]
+    }
+    fn is_terminal(&self, c: &Vec<G::State>) -> bool {
+        self.game.is_terminal(&c[c.len() - 1])
+    }
+    fn is_chance(&self, c: &Vec<G::State>) -> bool {
+        self.game.is_chance(&c[c.len() - 1])
+    }
+    fn utility(&self, c: &Vec<G::State>, player: usize) -> f64 {
+        self.game.utility(&c[c.len() - 1], player)
+    }
+    fn current_player(&self, c: &Vec<G::State>) -> usize {
+        self.game.current_player(&c[c.len() - 1])
+    }
+    fn legal(&self, c: &Vec<G::State>) -> Menu {
+        Menu(self.game.num_actions(&c[c.len() - 1]))
+    }
+    fn info_key(&self, c: &Vec<G::State>) -> u64 {
+        self.game.info_key(&c[c.len() - 1])
+    }
+    fn apply(&self, c: &mut Vec<G::State>, a: usize, _action: usize) {
+        c.push(self.game.apply(&c[c.len() - 1], a));
+    }
+    fn undo(&self, c: &mut Vec<G::State>) {
+        c.pop();
+    }
+    fn sample_chance(&self, c: &mut Vec<G::State>, next_unit: impl FnMut() -> f64) {
+        c.push(self.game.sample_chance(&c[c.len() - 1], next_unit));
+    }
+    fn undo_chance(&self, c: &mut Vec<G::State>) {
+        c.pop();
+    }
+}
+
+impl<G: Game> IndexedGame for Indexed<G> {
+    fn info_set_capacity(&self) -> usize {
+        self.sets.len()
+    }
+    fn info_set_index(&self, c: &Vec<G::State>) -> usize {
+        self.index[&CursorGame::info_key(self, c)]
+    }
+    fn actions_at(&self, index: usize) -> usize {
+        self.sets[index].1
+    }
+}
+
+/// What [`SampledPruning`] saves and costs, at equal iterations: nodes visited
+/// next to exact exploitability.  One thread, so every row is reproducible.
+fn prune_sweep<G: Game + Sync>(title: &str, mk: &dyn Fn() -> G, iters: u64, seeds: u64)
+where
+    G::State: Send,
+{
+    println!("== {title}: atomic pruning, DCFR 1.5/0.5/2, no baseline, {iters} iters, {seeds} seeds ==");
+    let schedule = Variant::Dcfr(Discount { alpha: 1.5, beta: 0.5, gamma: 2.0 });
+    let mut full = 0.0;
+    for threshold in [None, Some(3000.0), Some(1000.0), Some(300.0)] {
+        let (mut nodes, mut expl) = (0.0, Vec::new());
+        for i in 0..seeds {
+            // Odd seeds: the solver sets the low bit, so 2 and 3 are one seed.
+            let mut s: SoaMccfr<Indexed<G>> = SoaMccfr::with_seed(Indexed::new(mk()), schedule, 2 * i + 1);
+            if let Some(threshold) = threshold {
+                s = s.with_atomic_pruning(SampledPruning { threshold, start: iters / 5 });
+            }
+            s.train_atomic(iters, 1);
+            nodes += s.nodes_visited() as f64;
+            let sets = Indexed::new(mk()).sets;
+            let average = sets.iter().enumerate().map(|(i, &(key, _))| (key, s.average_strategy_at(i))).collect();
+            expl.push(exploitability(&mk(), &average));
+        }
+        if threshold.is_none() {
+            full = nodes;
+        }
+        let each = expl.iter().map(|e| format!("{e:.5}")).collect::<Vec<_>>().join(" ");
+        println!(
+            "{:>10}  {:5.1}% of the nodes  exploitability {:.5}  ({each})",
+            threshold.map_or("none".into(), |t| format!("-{t}")),
+            100.0 * nodes / full,
+            mean(&expl)
+        );
+    }
+}
+
 fn mean(xs: &[f64]) -> f64 {
     xs.iter().sum::<f64>() / xs.len() as f64
 }
@@ -170,6 +305,19 @@ fn compare<G: Game>(
 
 fn main() {
     let arg = |name: &str| std::env::args().any(|a| a == name);
+    if arg("prune") {
+        let all = !["leduc", "4bb", "12bb"].iter().any(|g| arg(g));
+        if all || arg("leduc") {
+            prune_sweep("Leduc, chips", &|| Leduc, 400_000, 6);
+        }
+        if all || arg("4bb") {
+            prune_sweep("curated NLHE, 4 bb", &|| curated(4), 400_000, 6);
+        }
+        if all || arg("12bb") {
+            prune_sweep("curated NLHE, 12 bb", &|| curated(12), 400_000, 6);
+        }
+        return;
+    }
     if arg("baseline") {
         // What the VR-MCCFR baseline buys at equal iterations: run this mode
         // with and without `no-baseline` and compare.

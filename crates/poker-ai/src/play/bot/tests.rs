@@ -189,11 +189,12 @@ fn second_river_decision_carries_cfvs_through_the_gadget() {
         let to: u32 = incr.strip_prefix('b').expect("check or bet").parse().unwrap();
         format!("{action}{incr}b{}", (to * 3).min(19_000))
     };
-    let incr2 = b.act(&mut hs, &action2, &board).expect("gadget-constrained decision");
-    assert!(
-        incr2 == "f" || incr2 == "c" || incr2.starts_with('b'),
-        "facing a bet allows fold/call/raise, got {incr2:?}"
-    );
+    // Forced to a call: a fold ends the hand and leaves nothing to carry.
+    let incr2 = b.act_forced(&mut hs, &action2, &board, "c").expect("gadget-constrained decision");
+    assert_eq!((incr2.as_str(), b.forced_mismatches()), ("c", 0));
+    let trace = b.last_trace().unwrap();
+    assert_eq!(trace.path, DecisionPath::Resolve);
+    assert!((trace.moves.iter().map(|m| m.1).sum::<f64>() - 1.0).abs() < 1e-9);
     assert!(parse_action(&format!("{action2}{incr2}")).is_ok());
     // The carry was refreshed by the second resolve.
     assert!(hs.carried_cfvs.is_some());
@@ -271,18 +272,17 @@ fn resolve_bot(turn: bool, flop: bool, continuations: Vec<f64>) -> Bot {
             runout_sample: 0,
             continual: true,
             resolve_desynced: true,
+            river_from_reply: true,
+            river_gadget: true,
             purify: 0.0,
             opp_range_floor: 0.0,
             search: false,
-            search_sampled: false,
             search_ms: 3_000,
             search_flop_ms: 6_000,
             search_safe: true,
             search_flop: false,
-            search_iters: 0,
             search_continuations: 4,
             search_bias: 5.0,
-            search_searcher_chooses: true,
             search_debug: false,
             seed: 42,
         },
@@ -600,7 +600,6 @@ fn a_desynced_spot_is_not_searched() {
     let board = cards(&["2c", "7h", "9s"]);
     let mut b = resolve_bot(false, false, vec![0.0]);
     b.cfg.search = true;
-    b.cfg.search_iters = 50;
     b.cfg.runout_sample = 8;
     let h = [parse_card("Ac").unwrap(), parse_card("Ad").unwrap()];
     let mut hs = b.start_hand(1, h);
@@ -645,4 +644,46 @@ fn a_blueprint_decision_updates_our_range_with_what_we_play() {
     assert_eq!(range.prob(trash[0], trash[1]), 0.0, "a hand we never limp cannot be in our limping range");
     assert!(range.prob(hole[0], hole[1]) > 0.0, "the hand we hold stays in it");
     assert!((range.probs.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+}
+
+/// The river re-solve starts at the opponent's decision and takes its range
+/// from the solve.  The empty policy (uniform play) would leave the range as
+/// it was; the solve must not, and hands the board kills stay dead.
+#[test]
+fn a_river_bet_is_read_by_the_solve_not_the_blueprint() {
+    let board = cards(&["Qs", "4s", "3h", "Th", "8c"]);
+    let hole = [parse_card("Qc").unwrap(), parse_card("Kd").unwrap()];
+    let range_after = |from_reply: bool| {
+        let mut b = bot(true);
+        b.cfg.river_from_reply = from_reply;
+        let mut hs = b.start_hand(1, hole); // SB: the big blind acts first
+        b.act(&mut hs, "b200c/kk/kk/b333", &board).expect("facing an off-menu bet");
+        assert_eq!(b.last_trace().unwrap().path, DecisionPath::Resolve);
+        hs.ranges[1 - hs.my_seat].clone()
+    };
+    let (trusting, solved) = (range_after(false), range_after(true));
+    let p = |r: &BeliefState, a: &str, c: &str| r.prob(parse_card(a).unwrap(), parse_card(c).unwrap());
+    // Bottom pair and a set of queens: equally likely to a uniform blueprint.
+    assert!((p(&trusting, "3c", "5d") - p(&trusting, "Qd", "Qh")).abs() < 1e-12);
+    assert!(p(&solved, "Qd", "Qh") > 2.0 * p(&solved, "3c", "5d"), "a set bets, bottom pair checks");
+    assert_eq!(p(&solved, "Qs", "2c"), 0.0);
+    assert_eq!(p(&solved, "Kd", "2c"), 0.0);
+}
+
+/// Why the safe river solve exists, on one river: a solve that trusts a wrong
+/// model of the opponent's betting (here an untrained, uniform blueprint)
+/// gives a best-responding opponent more than one that works the betting range
+/// out itself.
+#[test]
+fn the_safe_river_solve_gives_away_less_than_the_trusting_one() {
+    let board = cards(&["Qs", "4s", "3h", "Th", "8c"]);
+    let hole = [parse_card("Qc").unwrap(), parse_card("Kd").unwrap()];
+    let mut b = bot(true);
+    b.cfg.river_iters = 60;
+    let hs = b.start_hand(1, hole);
+    let [trusting, reply, safe] = b.river_check(&hs, "b200c/kk/kk/", &board).unwrap();
+    for solve in [reply, safe] {
+        assert!(solve.loss < 0.6 * trusting.loss, "{solve:?}, trusting {trusting:?}");
+    }
+    assert!(b.cfg.river_from_reply && b.cfg.river_gadget, "the check leaves the bot as it was");
 }

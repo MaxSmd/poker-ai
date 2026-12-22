@@ -5,8 +5,9 @@
 //! ```
 //!
 //! Bot A is configured by the usual bot flags.  Bot B gets the same flags
-//! with every search flag removed (`--search`, `--search-*`,
-//! `--no-search-flop`), then whatever `--vs` adds — so `play duel 3000
+//! with every search flag removed (`--search`, `--search-*`, `--no-search`,
+//! `--no-search-flop`; not `--no-resolve`, which also turns off the river
+//! re-solve), then whatever `--vs` adds — so `play duel 3000
 //! --search` is the search against the blueprint it searches from, and
 //! `--vs="--data=data/bp_3321"` pits two blueprints.
 //!
@@ -34,7 +35,7 @@ use poker_ai::util::rng::xorshift_next_u64;
 use poker_ai::util::stats::WinRate;
 use poker_core::evaluate_7_lut;
 
-use super::{build_bot, hands_arg, validate, BOT_FLAGS};
+use super::{build_bot, check_search_flags, hands_arg, validate, BOT_FLAGS};
 
 pub(super) fn run(args: &[String]) {
     validate(args, &[BOT_FLAGS, &["vs", "log-hands", "deal-seed"]].concat(), 1);
@@ -42,6 +43,9 @@ pub(super) fn run(args: &[String]) {
     let a_args: Vec<String> = args.iter().filter(|a| !a.starts_with("--vs=")).cloned().collect();
     let b_args = opponent_args(args);
     validate(&b_args, &[BOT_FLAGS, &["log-hands", "deal-seed"]].concat(), 1);
+    // Both before either blueprint loads, so a bad B costs no A load.
+    check_search_flags(&a_args);
+    check_search_flags(&b_args);
 
     let describe = |a: &[String]| a[2..].iter().filter(|x| x.starts_with("--")).cloned().collect::<Vec<_>>().join(" ");
     println!("Bot A: {}", describe(&a_args));
@@ -115,9 +119,14 @@ pub(super) fn run(args: &[String]) {
     }
 }
 
-/// Bot B's arguments: A's minus every search flag, plus `--vs`'s.
+/// Bot B's arguments: A's minus every search flag (`--no-search`
+/// included), plus `--vs`'s.  `--no-resolve` is kept: it also turns off the
+/// river re-solve, so it is not a search flag, and a B that should search
+/// needs A run without it.
 fn opponent_args(args: &[String]) -> Vec<String> {
-    let is_search = |a: &str| a == "--search" || a.starts_with("--search-") || a == "--no-search-flop";
+    let is_search = |a: &str| {
+        a == "--search" || a.starts_with("--search-") || a == "--no-search" || a == "--no-search-flop"
+    };
     let mut out: Vec<String> = args
         .iter()
         .filter(|a| !a.starts_with("--vs=") && !a.starts_with("--log-hands") && !is_search(a))

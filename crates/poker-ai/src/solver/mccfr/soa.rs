@@ -14,6 +14,7 @@ use super::BASELINE_RATE;
 use crate::games::{CursorGame, IndexedGame, Layout, Span};
 use crate::solver::variant::Variant;
 use crate::solver::lean_table::LeanTable;
+use crate::solver::pruning::SampledPruning;
 use crate::solver::regret_table::{sr_add, RegretStore, RegretTable};
 use crate::solver::MAX_ACTIONS;
 use crate::util::rng::{sample_index, xorshift_next_unit};
@@ -44,6 +45,9 @@ pub struct SoaMccfr<G: IndexedGame, S: RegretStore = RegretTable> {
     sr_rng: u64,
     iterations: u64,
     nodes_visited: u64,
+    /// Pruning for [`train_atomic`](Self::train_atomic); the other paths
+    /// ignore it.  Not in the checkpoint: a resumed run sets it again.
+    pruning: Option<SampledPruning>,
 }
 
 /// The quantized-store solver: the same serial algorithm over a [`LeanTable`]
@@ -71,6 +75,7 @@ impl<G: IndexedGame, S: RegretStore> SoaMccfr<G, S> {
             sr_rng: super::atomic::SR_STREAM ^ (seed | 1),
             iterations: 0,
             nodes_visited: 0,
+            pruning: None,
         }
     }
 
@@ -248,6 +253,21 @@ impl<G: IndexedGame, S: RegretStore> SoaMccfr<G, S> {
 // checkpoint format all operate on the concrete f32 arrays; the quantized
 // store is serial-only until it earns those (benchmark first).
 impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
+    /// Prune in [`train_atomic`](Self::train_atomic) (see [`SampledPruning`]).
+    ///
+    /// Panics under a schedule that keeps negative regret bounded, where
+    /// pruning could never fire and would silently do nothing.
+    pub fn with_atomic_pruning(mut self, pruning: SampledPruning) -> Self {
+        assert!(
+            self.variant.accumulates_negative_regret(),
+            "pruning needs a discount schedule with beta > 0, not {:?}",
+            self.variant
+        );
+        assert!(pruning.threshold > 0.0, "the pruning threshold is a positive distance below zero");
+        self.pruning = Some(pruning);
+        self
+    }
+
     /// Lock-free atomic training over `threads` OS threads — the many-core
     /// path (see `super::atomic` for the design and what it trades away).
     /// Workers claim iteration numbers from a shared counter and CAS directly
@@ -271,6 +291,7 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
                 base_iter: self.iterations,
                 iters,
                 threads,
+                pruning: self.pruning,
             },
         );
         self.iterations += iters;
@@ -456,7 +477,7 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
         // `peek_magic` consumes the marker, so what follows is exactly the
         // body — which is why the read structs omit the `magic` field the
         // write struct carries.
-        let cp = match peek_magic(&mut r)? {
+        let mut cp = match peek_magic(&mut r)? {
             SOA_CKPT_MAGIC => {
                 let cp: SoaCheckpointBody = bincode::deserialize_from(r).map_err(io::Error::other)?;
                 cp.table.validate().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -465,6 +486,7 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
             legacy::V2_MAGIC => legacy::load_v2(r)?,
             _ => legacy::load_v1(std::io::BufReader::new(std::fs::File::open(path)?))?,
         };
+        cp.table.advise_huge_pages();
         if *cp.table.layout() != game.layout() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -480,6 +502,7 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
         }
         Ok(Self {
             game,
+            pruning: None,
             variant: cp.variant,
             use_baseline: cp.use_baseline,
             table: cp.table,

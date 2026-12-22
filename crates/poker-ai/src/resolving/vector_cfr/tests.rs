@@ -9,7 +9,7 @@ use super::*;
 use crate::validation::resolving::leaf_eval::CheckdownLeafEval;
 use crate::validation::resolving::subgame::Subgame;
 use crate::validation::solver::best_response::{best_response_value, exploitability, profile_value};
-use poker_core::action::Action;
+use crate::resolving::belief_state::combo_index;
 use poker_core::{legal_actions, make_card};
 use poker_core::state::MAX_PLAYERS;
 
@@ -521,8 +521,8 @@ fn raise_cap_bounds_the_public_tree() {
         "a cap the tree never reaches changes nothing"
     );
     // The root menu helper is index-aligned with the built tree's root.
-    let acts = capped_root_actions(&root, 1);
     let capped = VectorCfr::new(&root, &beliefs, &ResolveConfig::capped(1));
+    let acts = capped.decision_actions();
     let NodeKind::Decision { children, .. } = &capped.kinds[capped.root] else {
         panic!("root is a decision node");
     };
@@ -1030,4 +1030,117 @@ fn root_action_values_reproduce_the_oracle_profile_value() {
     let oracle = Subgame::new(root.clone(), &beliefs, &leaf);
     let pv = profile_value(&oracle, &resolved.strategy, me);
     assert!((mean - pv).abs() < 0.02, "value-weighted mean {mean:.4} vs oracle profile value {pv:.4}");
+}
+
+/// Two overlapping mid-strength ranges on `river_board`, wide enough that
+/// both players mix.
+fn mixed_ranges() -> [BeliefState; 2] {
+    let hands = |ranks: &[(u8, u8)]| {
+        let combos: Vec<[u8; 2]> =
+            ranks.iter().flat_map(|&(a, b)| [(1, 3), (3, 1), (2, 0)].map(|(s, t)| [make_card(a, s), make_card(b, t)])).collect();
+        BeliefState::from_hands(&combos)
+    };
+    [hands(&[(12, 10), (11, 9), (7, 6), (8, 5), (4, 3)]), hands(&[(12, 5), (10, 10), (7, 8), (6, 5), (3, 1)])]
+}
+
+/// Solving our decision from the opponent's: with an action already in the
+/// menu the tree is the plain solve's, so strategy, values and best response
+/// must be that solve's below the action — and the opponent's range there is
+/// its prior times how often it was solved to act that way.
+#[test]
+fn a_solve_after_the_opponents_action_is_the_plain_solve_below_it() {
+    let beliefs = mixed_ranges();
+    let root = public_root(river_board(), 30);
+    let (opp, me) = (root.current_player(), 1 - root.current_player());
+    let cfg = ResolveConfig::capped(2);
+    let mut plain = VectorCfr::new(&root, &beliefs, &cfg);
+    plain.run(300);
+    let menu = plain.decision_actions().to_vec();
+    let i = menu.iter().position(|a| matches!(a, Action::Raise(_))).unwrap();
+    let mut after = VectorCfr::after_opponent(&root, &beliefs, &cfg, menu[i]);
+    after.run(300);
+
+    let (a, b) = (plain.resolved().strategy, after.resolved().strategy);
+    assert_eq!(a, b, "the same tree, solved the same way");
+    assert_eq!(after.decision_path(), &[i as u8]);
+    assert_eq!(after.decision_actions()[..2], [Action::Fold, Action::Call]);
+    let range = after.opponent_range();
+    let mut bets = 0;
+    for (h, &r) in range.iter().enumerate() {
+        let hand = combo_cards(h);
+        let solved = a.get(&subgame_info_key(opp, hand, &root.board, &[])).map_or(0.0, |s| s[i]);
+        assert!((r - beliefs[opp].prob(hand[0], hand[1]) * solved).abs() < 1e-7);
+        bets += (r > 0.0) as u32;
+    }
+    assert!(bets > 0, "the opponent bets something");
+    // Its best response is worth at least its own average strategy.
+    let ours: [f64; NUM_COMBOS] = beliefs[me].probs.as_slice().try_into().unwrap();
+    let follow = after.opponent_cfvs_at_decision(&ours);
+    let best = after.opponent_best_response(&ours);
+    assert!(best.iter().zip(&follow).all(|(b, f)| b >= &(f - 1e-9)));
+}
+
+/// A bet outside the menu joins it at its exact size; one that nearly matches
+/// a menu size replaces that size.
+#[test]
+fn an_observed_bet_joins_the_menu_in_order() {
+    let beliefs = duel_ranges();
+    let mut root = public_root(river_board(), 600);
+    for i in 0..2 {
+        root.total_committed[i] += 98;
+        root.stacks[i] -= 98;
+    }
+    root.pot = 200;
+    let cfg = ResolveConfig::capped(1);
+    let menu = |observed| {
+        let s = VectorCfr::after_opponent(&root, &beliefs, &cfg, observed);
+        let i = s.decision_path()[0] as usize;
+        let menu = s.menu(&root, 0, &[]);
+        assert_eq!(menu[i], observed);
+        menu
+    };
+    let plain = VectorCfr::new(&root, &beliefs, &cfg).decision_actions().to_vec();
+    assert_eq!(plain[1..], [100, 150, 200, 300].map(Action::Raise).into_iter().chain([Action::AllIn]).collect::<Vec<_>>());
+    assert_eq!(menu(Action::Raise(72))[1..3], [Action::Raise(72), Action::Raise(100)]);
+    assert_eq!(menu(Action::Raise(104)).len(), plain.len(), "104 stands in for 100");
+    assert_eq!(menu(Action::Raise(250))[4..6], [Action::Raise(250), Action::Raise(300)]);
+    assert_eq!(menu(Action::Raise(380))[5..], [Action::Raise(380), Action::AllIn]);
+    assert_eq!(menu(Action::Check), plain);
+}
+
+/// The blueprint's river values against this solver's own evaluator: before
+/// any iteration the solver's average strategy is uniform, and an empty
+/// policy is the uniform blueprint, so on the same (uncapped) tree the two
+/// must give every opponent hand the same value.
+#[test]
+fn blueprint_values_match_the_solver_on_the_same_profile() {
+    use crate::games::blueprint::BlueprintHoldem;
+    use crate::games::Game;
+    use crate::play::policy::CompactPolicy;
+    use crate::resolving::blueprint_values::blueprint_values;
+
+    let game = BlueprintHoldem::new(30, 2, 1, 0);
+    let policy = CompactPolicy::from_entries(vec![]);
+    let holes = [[make_card(3, 0), make_card(3, 1)], [make_card(4, 0), make_card(4, 1)]];
+    let mut node = game.play_state(holes, river_board());
+    while game.game_state(&node).street < 3 {
+        let acts = game.actions(&node);
+        let passive = acts.iter().position(|a| matches!(a, Action::Check | Action::Call)).unwrap();
+        node = game.apply(&node, passive);
+    }
+    let beliefs = mixed_ranges();
+    // At the river's start, and facing a bet.
+    for steps in [&[][..], &[1][..]] {
+        let node = steps.iter().fold(node.clone(), |n, &a| game.apply(&n, a));
+        let root = game.game_state(&node).clone();
+        let (me, opp) = (root.current_player(), 1 - root.current_player());
+        let ours: [f64; NUM_COMBOS] = beliefs[me].probs.as_slice().try_into().unwrap();
+        let values = blueprint_values(&game, &policy, &node, opp, &ours).expect("a live river node");
+        let expected = VectorCfr::new(&root, &beliefs, &ResolveConfig::default()).opponent_cfvs();
+        for (h, p) in beliefs[opp].iter_nonzero() {
+            let h = combo_index(h[0], h[1]);
+            assert!((values[h] - expected[h]).abs() < 1e-9, "{} vs {} ({p})", values[h], expected[h]);
+        }
+        assert!(expected.iter().any(|v| v.abs() > 0.1));
+    }
 }

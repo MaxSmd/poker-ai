@@ -1,0 +1,6 @@
+# On the training server, compile for the CPU of the machine that builds: the
+# x86-64 default stops at SSE2 and leaves AVX2 unused.  A binary built this way
+# may not run on an older x86 machine, so build where you run.  (Macs need
+# nothing: the Apple target already assumes an M1.)
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]

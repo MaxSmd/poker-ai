@@ -24,6 +24,9 @@ cases, measured benefits, and drawbacks**, and [docs/](docs/) for deep dives
 ./check.sh all      # both
 ```
 
+Release builds use fat LTO, and on x86-64 Linux compile for the CPU they are
+built on (`.cargo/config.toml`), so build on the machine you run on.
+
 Run the fast lane before you stop for a session — it catches the whole "didn't
 compile / obvious breakage" class. Run the gates after touching a solver,
 abstraction or resolving path: those are what prove the fast production code
@@ -155,6 +158,11 @@ cite them from here; two copies drift.
   exploitability at equal iterations on the small exact games
   (`examples/bench_discount.rs`). Unmeasured at 200 bb — A/B it with
   `play expl` before spending the freed memory on a finer abstraction.
+- `--prune=BB` — with `--atomic`: on 95% of iterations, skip actions whose
+  regret is more than BB big blinds below zero (Pluribus-style, no extra
+  memory). Needs a `--discount` with β > 0, such as `1.5,0.5,2`. **Leave it
+  off** unless testing it: on small exact games it did not pay
+  (`bench_discount prune`), and 200 bb is unmeasured.
 - `--resume` — continue from `data/blueprint_holdem_soa.ckpt` (checkpoints are
   atomic and written every `--chunk`; an interruption costs at most one chunk).
   Checkpoints written by earlier builds load and are converted; one trained
@@ -231,16 +239,19 @@ Architecture (`crates/poker-ai/src/play/`):
   blueprint, because their leaf-cut re-solves over-fold — 66% of small-blind
   flop decisions facing a bet were folds (Slumbot: 33-37%), and 81% on turn
   leads (`--resolve-flop` / `--resolve-turn` turn them back on; see
-  `BotConfig::resolve_flop`). `--search` plays flop and turn by depth-limited
-  search with blueprint continuations instead (off: over-aggressive in play,
-  see `BotConfig::search`).
+  `BotConfig::resolve_flop`). `--search` plays flop and turn by a
+  range-vectorized depth-limited search with blueprint continuations at the
+  leaves instead (`resolving/vector_search/`; 6 s per flop and 2 s per turn
+  decision). It is **safe** by default: a re-solving gadget holds the
+  opponent's range to what it gets against the blueprint.
 - The runner prints a running **bb/100 ± 95% CI**, emits `@wandb` metric lines
   (wrap with `scripts/train_wandb.py` to chart a long match), persists the
   session token, and logs every hand to `data/slumbot_results.csv`.
 
 Flags: `--iters=N` (resolve iterations), `--river-cap=N`, `--purify=X`
 (drop sub-X action probabilities), `--seed=N`, `--no-resolve`,
-`--resolve-turn`, `--resolve-flop`, `--search`, `--runout-sample=N` (completions per
+`--resolve-turn`, `--resolve-flop`, `--search` (`--search-ms=N`,
+`--search-flop-ms=N`, `--no-search-flop`, `--search-unsafe`), `--runout-sample=N` (completions per
 iteration at a depth-cut leaf; `0` = exact),
 `--token=`/`--username=`/`--password=` — see the header of `src/bin/play/main.rs`.
 
@@ -273,7 +284,8 @@ crates/poker-ai/src/
   games/                    Game/CursorGame/IndexedGame traits; push/fold,
                             BlueprintHoldem
   solver/                   MCCFR (+SoA/atomic stores), DCFR, pruning, variant
-  resolving/                belief tracking, vectorized public-tree CFR
+  resolving/                belief tracking, vectorized public-tree CFR,
+                            depth-limited flop/turn search
   evaluation/               push/fold exploitability, vectorized BR
   play/                     the live bot, protocol, Slumbot client, tracker
   util/                     combo bijection, hashing, RNG, CLI validation

@@ -43,6 +43,7 @@ pub enum MapOutcome {
 }
 
 /// A real hand mirrored in the abstract blueprint game.
+#[derive(Clone)]
 pub struct AbstractHand {
     /// Engine seats: `0` = small blind / button, `1` = big blind.
     holes: [[u8; 2]; 2],

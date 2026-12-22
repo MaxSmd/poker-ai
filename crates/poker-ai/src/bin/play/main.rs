@@ -13,6 +13,7 @@
 //! play slumbot [hands] [flags]
 //! play lbr     [hands] [--lbr-seed=S] [bot flags]
 //! play replay  --spots=SPOTS.jsonl --out=TRACE.jsonl [bot flags]
+//! play river   --log=HANDS.jsonl [--rivers=N] [bot flags]
 //!
 //!   hands              number of hands to play (default 1000)
 //!   --data=DIR         artifact directory (default `data`): needs
@@ -44,6 +45,11 @@
 //!                      an offline reference, not a playable mode
 //!   --no-continual     solve every decision unconstrained: no CFV gadget and
 //!                      no values carried between a hand's resolves
+//!   --river-trusting   the river re-solve as it was before 2026-12-22: rooted
+//!                      at our own decision, trusting the blueprint for which
+//!                      hands the opponent bets (BotConfig::river_from_reply)
+//!   --no-river-gadget  the safe river solve without holding the opponent to
+//!                      its blueprint values (BotConfig::river_gadget)
 //!   --iters=N          CFR⁺ iterations per river resolve (default 1500)
 //!   --turn-iters=N     CFR⁺ iterations per turn/flop resolve (default 500)
 //!   --river-cap=N      raise cap inside a resolve, every street (default 3)
@@ -51,8 +57,8 @@
 //!                      (default 0.0,0.75,1.5,3.0; a single 0.0 = check-down)
 //!   --purify=X         drop action probabilities below X (default 0.1)
 //!   --search           flop and turn by depth-limited search with blueprint
-//!                      continuation strategies at the leaves (OFF by default:
-//!                      over-aggressive in play — see BotConfig::search);
+//!                      continuation strategies at the leaves (OFF by default;
+//!                      results in BotConfig::search);
 //!                      --no-search is still accepted
 //!   --threads=N        worker threads (default 16, or RAYON_NUM_THREADS):
 //!                      halle is shared, so never all of its cores
@@ -60,15 +66,14 @@
 //!                      is range-vectorized Linear CFR (resolving::vector_search)
 //!                      (flop and turn; --no-search-flop: turn only)
 //!   --search-flop-ms=N time per flop search in ms (default 6000)
-//!   --search-unsafe    search without the safety gadget (each opponent hand
-//!                      capped at its blueprint value), for comparison
-//!   --search-sampled   the old per-hand sampled search instead (flop + turn)
-//!   --search-iters=N   MCCFR iterations per sampled search (default 2000)
+//!   --search-unsafe    search without the safety gadget (which lets each
+//!                      opponent hand take its on-policy blueprint value
+//!                      instead, bounding the range as a whole), for
+//!                      comparison; needs --search, and not with
+//!                      --no-search or --no-resolve
 //!   --search-k=K       continuation strategies per player at a leaf, 1-4
 //!                      (default 4: blueprint, fold-, call-, raise-biased)
 //!   --search-bias=X    how strongly the biased continuations lean (default 5)
-//!   --search-opp-only  only the opponent chooses a continuation; we continue
-//!                      with the blueprint (Modicum's original formulation)
 //!   --opp-range-floor=X  floor on the likelihood of the opponent's postflop
 //!                      actions in its range update (default 0 = plain
 //!                      Bayes; 1 = postflop actions do not narrow its range)
@@ -92,6 +97,7 @@ mod duel;
 mod expl;
 mod lbr;
 mod replay;
+mod river;
 mod slumbot;
 
 use std::path::{Path, PathBuf};
@@ -109,8 +115,18 @@ const ABSTRACT_SB: u32 = 1;
 const BOT_FLAGS: &[&str] = &[
     "data", "policy", "stack-bb", "cap", "no-resolve", "resolve-turn", "no-resolve-turn", "resolve-flop", "no-resolve-flop",
     "turn-full-river", "runout-sample", "no-continual", "iters", "turn-iters", "river-cap",
-    "continuations", "purify", "opp-range-floor", "search", "no-search", "search-iters", "search-k", "search-bias",
-    "search-opp-only", "search-debug", "search-ms", "search-flop-ms", "search-unsafe", "no-search-flop", "search-sampled", "seed",
+    "continuations", "purify", "opp-range-floor", "search", "no-search", "search-k", "search-bias",
+    "search-debug", "search-ms", "search-flop-ms", "search-unsafe", "no-search-flop", "seed",
+    "river-trusting", "no-river-gadget",
+];
+
+/// The flags in [`BOT_FLAGS`] that are on/off switches, read by exact match
+/// (`a == "--name"`): a new switch goes in both lists, which the
+/// `switches_are_bot_flags` test and `validate`'s check keep honest.
+const SWITCHES: &[&str] = &[
+    "no-resolve", "resolve-turn", "no-resolve-turn", "resolve-flop", "no-resolve-flop", "turn-full-river", "no-continual",
+    "search", "no-search", "search-debug", "search-unsafe", "no-search-flop",
+    "river-trusting", "no-river-gadget",
 ];
 
 /// `--cap=N` or `--cap=P,F,T,R` (default 3).  Unlike [`flag`], a value that
@@ -125,6 +141,14 @@ fn cap_flag(args: &[String]) -> RaiseCaps {
 /// `--log-hands out.jsonl` drops the path on the floor and logs elsewhere.
 fn validate(args: &[String], allowed: &[&str], positionals: usize) {
     validate_flags(args, 2, allowed, positionals);
+    // Switches are read by exact match, so `--search-unsafe=1` would pass
+    // the name check above and then be silently ignored.
+    if let Some(a) = args.iter().find(|a| {
+        SWITCHES.iter().any(|s| a.strip_prefix("--").and_then(|b| b.strip_prefix(s)).is_some_and(|r| r.starts_with('=')))
+    }) {
+        eprintln!("`{a}`: this flag is a switch and takes no value");
+        std::process::exit(2);
+    }
     if args.iter().any(|a| a == "--log-hands") {
         eprintln!("--log-hands needs a path: --log-hands=data/hands.jsonl");
         std::process::exit(2);
@@ -218,9 +242,10 @@ fn main() {
         Some("expl") => expl::run(&args),
         Some("lbr") => lbr::run(&args),
         Some("replay") => replay::run(&args),
+        Some("river") => river::run(&args),
         _ => {
             eprintln!(
-                "usage: play slumbot [hands] | duel [pairs] [--vs=\"FLAGS\"] | chart | expl | lbr [hands] | replay --spots=PATH --out=PATH | compact  [flags]\n\
+                "usage: play slumbot [hands] | duel [pairs] [--vs=\"FLAGS\"] | chart | expl | lbr [hands] | replay --spots=PATH --out=PATH | river --log=PATH | compact  [flags]\n\
                  see the header of src/bin/play/main.rs"
             );
             std::process::exit(2);
@@ -255,10 +280,36 @@ fn load_game(dir: &Path, stack_bb: u32, cap: RaiseCaps) -> BlueprintHoldem {
     game
 }
 
+/// `--search-unsafe` only means something to a bot that searches:
+/// anywhere else it would do nothing, and a safe-vs-unsafe
+/// comparison would measure nothing.  Exits naming the flag in the way.
+/// Separate from [`build_bot`] so `duel` can check both bots before loading
+/// either blueprint.
+fn check_search_flags(args: &[String]) {
+    let has = |name: &str| args.iter().any(|a| a == name);
+    if !has("--search-unsafe") {
+        return;
+    }
+    let blocker = if !has("--search") {
+        Some("it needs --search")
+    } else if has("--no-search") {
+        Some("--no-search turns the search off")
+    } else if has("--no-resolve") {
+        Some("--no-resolve turns the search off")
+    } else {
+        None
+    };
+    if let Some(why) = blocker {
+        eprintln!("--search-unsafe only affects the flop/turn search: {why}");
+        std::process::exit(2);
+    }
+}
+
 /// Build the playing agent from the shared flags — the setup `slumbot` and
 /// `lbr` both need, kept in one place so the two commands cannot drift into
 /// configuring different bots and producing incomparable numbers.
 fn build_bot(args: &[String], dir: &Path) -> Bot {
+    check_search_flags(args);
     let stack_bb: u32 = flag(args, "stack-bb").unwrap_or(200);
     let cap = cap_flag(args);
     let continuations: Vec<f64> = flag::<String>(args, "continuations")
@@ -282,20 +333,19 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
         runout_sample: flag(args, "runout-sample").unwrap_or(64),
         continual: !args.iter().any(|a| a == "--no-continual"),
         resolve_desynced: !no_resolve,
+        river_from_reply: !args.iter().any(|a| a == "--river-trusting"),
+        river_gadget: !args.iter().any(|a| a == "--river-trusting" || a == "--no-river-gadget"),
         purify: flag(args, "purify").unwrap_or(0.1),
         opp_range_floor: strict_flag(args, "opp-range-floor").unwrap_or(0.0),
         search: !no_resolve
             && args.iter().any(|a| a == "--search")
             && !args.iter().any(|a| a == "--no-search"),
-        search_sampled: args.iter().any(|a| a == "--search-sampled"),
         search_ms: strict_flag(args, "search-ms").unwrap_or(2_000),
         search_flop_ms: strict_flag(args, "search-flop-ms").unwrap_or(6_000),
         search_safe: !args.iter().any(|a| a == "--search-unsafe"),
         search_flop: !args.iter().any(|a| a == "--no-search-flop"),
-        search_iters: strict_flag(args, "search-iters").unwrap_or(2_000),
         search_continuations: strict_flag(args, "search-k").unwrap_or(4usize).clamp(1, 4),
         search_bias: strict_flag(args, "search-bias").unwrap_or(5.0),
-        search_searcher_chooses: !args.iter().any(|a| a == "--search-opp-only"),
         search_debug: args.iter().any(|a| a == "--search-debug"),
         seed: flag(args, "seed").unwrap_or(1),
     };
@@ -314,7 +364,7 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
         resolve_state(cfg.resolve_turn, cfg.turn_iters),
         resolve_state(cfg.resolve_flop, cfg.turn_iters),
     );
-    if cfg.search && !cfg.search_sampled {
+    if cfg.search {
         println!(
             "  {}: vectorized search, {} ms, K={} (bias {})",
             if cfg.search_flop { "flop/turn" } else { "turn" },
@@ -326,17 +376,32 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
             cfg.search_continuations,
             cfg.search_bias
         );
-    } else if cfg.search {
-        println!(
-            "  flop/turn: depth-limited search, {} iterations, K={} (bias {}){}",
-            cfg.search_iters,
-            cfg.search_continuations,
-            cfg.search_bias,
-            if cfg.search_searcher_chooses { "" } else { ", opponent-only choice" }
-        );
     }
     if cfg.resolve_turn || cfg.resolve_flop {
         println!("  continuations (K={}): {:?}", cfg.continuations.len(), cfg.continuations);
     }
     Bot::new(game, policy, cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BOT_FLAGS, SWITCHES};
+
+    /// `SWITCHES` is a hand-kept subset of `BOT_FLAGS`: every switch must be
+    /// a bot flag, and every bot flag `build_bot` reads by exact match
+    /// (`a == "--name"`) must be listed as a switch, or `--name=1` would
+    /// pass `validate` and be ignored.
+    #[test]
+    fn switches_are_bot_flags() {
+        for s in SWITCHES {
+            assert!(BOT_FLAGS.contains(s), "switch `{s}` is not in BOT_FLAGS");
+        }
+        let src = include_str!("main.rs");
+        for f in BOT_FLAGS {
+            let exact = format!("a == \"--{f}\"");
+            if src.contains(&exact) {
+                assert!(SWITCHES.contains(f), "`--{f}` is read as a switch but missing from SWITCHES");
+            }
+        }
+    }
 }

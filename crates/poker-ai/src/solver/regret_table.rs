@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize};
 use super::variant::Variant;
 use super::MAX_ACTIONS;
 use crate::games::{Layout, Span};
+use crate::util::huge_pages::advise_huge_pages;
 use crate::util::rng::xorshift_next_unit;
 
 /// EMA learning rate for the VR-MCCFR baseline (mirrors `mccfr::BASELINE_RATE`).
@@ -195,7 +196,17 @@ impl RegretTable {
     /// [`enable_baseline`](RegretStore::enable_baseline)).
     pub fn new(layout: Layout) -> Self {
         let total = layout.total_slots();
-        Self { regret: vec![0.0; total], strategy_sum: vec![0.0; total], baseline: Vec::new(), layout }
+        let mut table = Self { regret: vec![0.0; total], strategy_sum: vec![0.0; total], baseline: Vec::new(), layout };
+        table.advise_huge_pages();
+        table
+    }
+
+    /// Ask for huge pages under the arrays (see [`crate::util::huge_pages`]).
+    /// Called where they are allocated and where a checkpoint is loaded.
+    pub(crate) fn advise_huge_pages(&mut self) {
+        advise_huge_pages(&mut self.regret);
+        advise_huge_pages(&mut self.strategy_sum);
+        advise_huge_pages(&mut self.baseline);
     }
 
     /// A zeroed table for `capacity` info sets, `actions(i)` actions each.

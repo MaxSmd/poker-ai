@@ -11,18 +11,30 @@ use poker_core::action::Action;
 use poker_core::state::{GameState, MAX_PLAYERS, NO_CARD};
 
 use super::{Bot, DecisionPath, DecisionTrace, HandState};
-use crate::games::blueprint::BlueprintHoldem;
+use crate::games::blueprint::{BlueprintHoldem, BlueprintState};
 use crate::play::equity::equity_vs_range;
-use crate::play::protocol::{EventKind, Parsed, BIG_BLIND, SMALL_BLIND, STACK_SIZE};
+use crate::play::protocol::{parse_action, EventKind, Parsed, BIG_BLIND, SMALL_BLIND, STACK_SIZE};
 use crate::play::tracker::{MapOutcome, RealMove};
 use super::hole_mask;
 use crate::resolving::belief_state::{combo_cards, combo_index, BeliefState, NUM_COMBOS};
-use crate::resolving::depth_limited::{search, SearchConfig, SearchRoot};
-use crate::resolving::vector_search::{vector_search, VectorSearchConfig};
+use crate::resolving::blueprint_values::blueprint_values;
+use crate::resolving::vector_search::{vector_search, SearchRoot, VectorSearchConfig};
 use crate::resolving::vector_cfr::{
-    capped_root_actions, subgame_info_key, ResolveConfig, VectorCfr, VectorResolved,
+    subgame_info_key, ResolveConfig, VectorCfr, VectorResolved,
 };
 use crate::util::rng::xorshift_next_unit;
+
+/// [`ResolveConfig::observed_floor`] of a river solve: enough to keep our
+/// answer to a bet the solve would never make sane, too little to move the
+/// range behind one it makes often.
+const RIVER_FLOOR: f64 = 0.01;
+
+/// [`ResolveConfig::follow_floor`] of a river solve.  Given away on one 4 bb
+/// river (`Bot::river_check`, bb), at 0 / 0.05 / 0.2 / 0.5: with an untrained
+/// blueprint 8.3 / 2.8 / 0.60 / 0.16; with a solved one 0.08 / 0.09 / 0.05 /
+/// 0.05; with a solved one and a badly wrong range for the opponent, against
+/// its true range, 0.11 / 0.08 / 0.11 / 0.25.
+const FOLLOW_FLOOR: f64 = 0.2;
 
 impl Bot {
 
@@ -71,7 +83,7 @@ impl Bot {
     }
 
     /// Flop/turn decision by depth-limited search in the blueprint's own game
-    /// (see [`crate::resolving::depth_limited`]).  Called only when the mirror
+    /// (see [`crate::resolving::vector_search`]).  Called only when the mirror
     /// is in sync, so the root is an exact blueprint node.
     pub(super) fn decide_search(&mut self, hs: &mut HandState, parsed: &Parsed, board: &[u8]) -> RealMove {
         let acts: Vec<Action> = hs.hand.actions(&self.game).iter().copied().collect();
@@ -82,36 +94,23 @@ impl Bot {
             root: self.game.game_state(state).clone(),
             street_raises: state.street_raises(),
             history: state.history().to_vec(),
-            ranges: resolve_beliefs(hs, board),
+            ranges: resolve_beliefs(hs, &hs.ranges, board),
             hero_hole: hs.my_hole,
         };
-        let result = if self.cfg.search_sampled {
-            let cfg = SearchConfig {
-                iterations: self.cfg.search_iters,
-                continuations: self.cfg.search_continuations,
-                bias: self.cfg.search_bias,
-                searcher_chooses: self.cfg.search_searcher_chooses,
-                seed,
-                debug: self.cfg.search_debug,
-                ..Default::default()
-            };
-            search(&input, &self.policy, &cfg)
-        } else {
-            let cfg = VectorSearchConfig {
-                time_limit: Some(std::time::Duration::from_millis(if parsed.street == 1 {
-                    self.cfg.search_flop_ms
-                } else {
-                    self.cfg.search_ms
-                })),
-                continuations: self.cfg.search_continuations,
-                bias: self.cfg.search_bias,
-                safe: self.cfg.search_safe,
-                seed,
-                debug: self.cfg.search_debug,
-                ..Default::default()
-            };
-            vector_search(&input, &self.policy, &cfg)
+        let cfg = VectorSearchConfig {
+            time_limit: Some(std::time::Duration::from_millis(if parsed.street == 1 {
+                self.cfg.search_flop_ms
+            } else {
+                self.cfg.search_ms
+            })),
+            continuations: self.cfg.search_continuations,
+            bias: self.cfg.search_bias,
+            safe: self.cfg.search_safe,
+            seed,
+            debug: self.cfg.search_debug,
+            ..Default::default()
         };
+        let result = vector_search(&input, &self.policy, &cfg);
         let memo_root = (input.root.street, input.history.len(), input.root.board);
         drop(input);
         if let Some(report) = &result.report {
@@ -124,7 +123,7 @@ impl Bot {
         let idx = self.choose(DecisionPath::Search, parsed.street, &played, &moves);
 
         // Our range follows the strategy the search played for each hand;
-        // a hand it never sampled keeps the blueprint's likelihood.
+        // a hand it did not train keeps the blueprint's likelihood.
         let gs = hs.hand.gs(&self.game);
         let mut board_mask = 0u64;
         for &c in &gs.board[..gs.board_cards_count()] {
@@ -208,25 +207,13 @@ impl Bot {
     /// Postflop decision by full-range vectorized re-solve of the real state —
     /// exact to showdown on the river, cut at the undealt street on turn/flop
     /// (runout leaves with K continuations).  Dispatched by [`Self::should_resolve`].
-    pub(super) fn decide_resolve(&mut self, hs: &mut HandState, parsed: &Parsed, board: &[u8]) -> RealMove {
-        let root = self.resolve_root(hs, parsed, board);
-        let acts = capped_root_actions(&root, self.cfg.river_cap);
+    pub(super) fn decide_resolve(&mut self, hs: &mut HandState, action_str: &str, parsed: &Parsed, board: &[u8]) -> RealMove {
+        let here = self.resolve_root(hs, parsed, board, hs.my_seat);
+        let mut solver = self.solve(hs, &here, action_str, board);
+        let acts = solver.decision_actions().to_vec();
         if acts.is_empty() {
             return self.decide_blueprint(hs, parsed, board);
         }
-
-        let beliefs = resolve_beliefs(hs, board);
-        let (cfg, iters) = self.resolve_config(board.len());
-        let mut solver = VectorCfr::new(&root, &beliefs, &cfg);
-        // Continual re-solving: constrain by the opponent CFVs carried from
-        // our previous resolve this hand (the first resolve bootstraps).  The
-        // carry is refreshed below, once our action is known.
-        if self.cfg.continual {
-            if let Some(cfvs) = &hs.carried_cfvs {
-                solver = solver.with_opponent_gadget(**cfvs);
-            }
-        }
-        solver.run(iters);
         let resolved = solver.resolved();
 
         let mut hole = hs.my_hole;
@@ -235,7 +222,7 @@ impl Bot {
         // cards only — matching the solver's own root emission.
         let mut board5 = [NO_CARD; 5];
         board5[..board.len()].copy_from_slice(board);
-        let key = subgame_info_key(hs.my_seat, hole, &board5, &[]);
+        let key = subgame_info_key(hs.my_seat, hole, &board5, solver.decision_path());
         let Some(probs) = resolved.strategy.get(&key).cloned() else {
             // Unreached in the resolve (shouldn't happen with the floor):
             // degrade to the blueprint.  Its action is not this resolve's, so
@@ -246,7 +233,7 @@ impl Bot {
 
         let played = self.play_distribution(&probs);
         let facing = parsed.last_bet_size > 0;
-        let moves: Vec<RealMove> = acts.iter().map(|&a| root_move(&root, hs.my_seat, a, facing)).collect();
+        let moves: Vec<RealMove> = acts.iter().map(|&a| root_move(&here, hs.my_seat, a, facing)).collect();
         // AIVAT: value each root action for our hand BEFORE the draw, so the
         // term below is a pure function of the pre-draw state and the draw.
         let values = solver.root_action_values(combo_index(hs.my_hole[0], hs.my_hole[1]));
@@ -262,6 +249,85 @@ impl Bot {
         mv
     }
 
+    /// Build and run the re-solve behind our decision at the real state `here`.
+    ///
+    /// On the river, once the opponent has acted, it is rooted at *their*
+    /// decision, from the ranges before it (`BotConfig::river_from_reply`).
+    /// The blueprint is a poor model of that action: past its raise cap (one
+    /// on the river) it can only shove, so it learned to bet hands that a
+    /// normal raise punishes, and a solve that trusted its betting range
+    /// raised 40% of the time where Slumbot raises 15%.
+    pub(super) fn solve(&self, hs: &mut HandState, here: &GameState, action_str: &str, board: &[u8]) -> VectorCfr {
+        let river = board.len() == 5;
+        let reply = hs.reply.clone().filter(|_| river && self.cfg.river_from_reply);
+        let (cfg, iters) = self.resolve_config(board.len());
+        let (mut solver, root, ours, node) = match reply {
+            Some(reply) => {
+                let root = self.reply_root(hs, action_str, board);
+                let observed = match reply.action {
+                    EventKind::BetTo(to) if to >= root.street_bets[1 - hs.my_seat] + root.stacks[1 - hs.my_seat] => Action::AllIn,
+                    EventKind::BetTo(to) => Action::Raise(to),
+                    _ => Action::Check,
+                };
+                let beliefs = resolve_beliefs(hs, &reply.ranges, board);
+                let solver = VectorCfr::after_opponent(&root, &beliefs, &cfg, observed);
+                (solver, root, beliefs[hs.my_seat].clone(), reply.node)
+            }
+            None => {
+                let beliefs = resolve_beliefs(hs, &hs.ranges, board);
+                let node = hs.hand.expects(&self.game, hs.my_seat, 3).then(|| hs.hand.state().clone());
+                (VectorCfr::new(here, &beliefs, &cfg), here.clone(), beliefs[hs.my_seat].clone(), node)
+            }
+        };
+        // What the opponent is guaranteed: the values our previous resolve
+        // conceded (continual re-solving; refreshed once our action is
+        // known), or on a new river what the blueprint concedes.
+        let carried = hs.carried_cfvs.as_deref().filter(|_| self.cfg.continual).copied();
+        let blueprint = || {
+            node.filter(|_| river && self.cfg.river_gadget)
+                .and_then(|node| self.blueprint_guarantee(&node, &root, 1 - hs.my_seat, &ours))
+        };
+        if let Some(cfvs) = carried.or_else(blueprint) {
+            solver = solver.with_opponent_gadget(cfvs);
+        }
+        solver.run(iters);
+        if !solver.decision_path().is_empty() {
+            // The solve's own account of the action replaces the blueprint's.
+            hs.ranges[1 - hs.my_seat] = BeliefState::from_weights(&solver.opponent_range());
+        }
+        solver
+    }
+
+    /// The opponent's blueprint values at mirror node `node`, in the real
+    /// hand's chips: what a hand expects to win of the pot is carried over in
+    /// pot fractions, as every other translation between the two games is.
+    fn blueprint_guarantee(
+        &self,
+        node: &BlueprintState,
+        root: &GameState,
+        opp: usize,
+        ours: &BeliefState,
+    ) -> Option<[f64; NUM_COMBOS]> {
+        let reach: &[f64; NUM_COMBOS] = ours.probs.as_slice().try_into().expect("a belief per combo");
+        let mut values = blueprint_values(&self.game, &self.policy, node, opp, reach)?;
+        let bb = |gs: &GameState, chips: u32| chips as f64 / gs.big_blind as f64;
+        let mirror = self.game.game_state(node);
+        let (paid, pot) = (bb(mirror, mirror.total_committed[opp]), bb(mirror, mirror.pot));
+        let (real_paid, real_pot) = (bb(root, root.total_committed[opp]), bb(root, root.pot));
+        for v in &mut values {
+            *v = (*v + paid) / pot * real_pot - real_paid;
+        }
+        Some(values)
+    }
+
+    /// The real state at the opponent's last decision: the hand without its
+    /// last action.
+    fn reply_root(&self, hs: &HandState, action_str: &str, board: &[u8]) -> GameState {
+        let last = action_str.rfind(['k', 'c', 'f', 'b']).expect("the opponent has acted");
+        let before = parse_action(&action_str[..last]).expect("a prefix of a legal hand is legal");
+        self.resolve_root(hs, &before, board, 1 - hs.my_seat)
+    }
+
     /// The resolve's tree shape and iteration budget for a board of
     /// `board_len` cards.
     ///
@@ -272,7 +338,7 @@ impl Bot {
     fn resolve_config(&self, board_len: usize) -> (ResolveConfig, u64) {
         let capped = ResolveConfig::capped(self.cfg.river_cap);
         if board_len == 5 {
-            (capped, self.cfg.river_iters)
+            (ResolveConfig { observed_floor: RIVER_FLOOR, follow_floor: FOLLOW_FLOOR, ..capped }, self.cfg.river_iters)
         } else if board_len == 4 && self.cfg.turn_full_river {
             (ResolveConfig { full_river: true, ..capped }, self.cfg.turn_iters)
         } else {
@@ -307,7 +373,7 @@ impl Bot {
         board5: &[u8; 5],
         idx: usize,
     ) {
-        let likelihood = self.resolve_likelihood(resolved, hs.my_seat, board5, idx);
+        let likelihood = self.resolve_likelihood(resolved, hs.my_seat, board5, solver.decision_path(), idx);
         if self.cfg.continual {
             hs.carried_cfvs = solver.opponent_cfvs_after(idx, &likelihood).map(Box::new);
         }
@@ -346,10 +412,10 @@ impl Bot {
     }
 
     /// Synthesize the real postflop public state (Slumbot chips) as an engine
-    /// `GameState` at `parsed.street` — the resolve root.  The board is padded
+    /// `GameState` at `parsed.street` with `to_act` next — the resolve root.  The board is padded
     /// with `NO_CARD` past the revealed cards (turn/flop), which the solver
     /// reads as the depth cut.
-    fn resolve_root(&self, hs: &HandState, parsed: &Parsed, board: &[u8]) -> GameState {
+    pub(super) fn resolve_root(&self, hs: &HandState, parsed: &Parsed, board: &[u8], to_act: usize) -> GameState {
         let mut board5 = [NO_CARD; 5];
         board5[..board.len()].copy_from_slice(board);
         // Placeholder opponent cards (never read by the public-tree solver).
@@ -376,7 +442,7 @@ impl Bot {
         gs.pot = parsed.pot();
         gs.current_bet = parsed.street_committed[0].max(parsed.street_committed[1]);
         gs.min_raise = parsed.last_bet_size.max(BIG_BLIND);
-        gs.to_act = hs.my_seat as u8;
+        gs.to_act = to_act as u8;
         gs.folded = 0;
         gs.allin = 0;
         for seat in 0..2 {
@@ -473,11 +539,12 @@ impl Bot {
         resolved: &VectorResolved,
         seat: usize,
         board5: &[u8; 5],
+        path: &[u8],
         idx: usize,
     ) -> [f64; NUM_COMBOS] {
         let mut out = [0.0; NUM_COMBOS];
         for (h, l) in out.iter_mut().enumerate() {
-            let key = subgame_info_key(seat, combo_cards(h), board5, &[]);
+            let key = subgame_info_key(seat, combo_cards(h), board5, path);
             if let Some(probs) = resolved.strategy.get(&key) {
                 *l = self.play_distribution(probs).get(idx).copied().unwrap_or(0.0);
             }
@@ -490,11 +557,11 @@ impl Bot {
     }
 }
 
-/// Both ranges as a resolve needs them: board cards removed, the opponent's
+/// `ranges` as a resolve needs them: board cards removed, the opponent's
 /// additionally filtered by our hole cards, and our actual hand floored to
 /// nonzero mass so the resolve always covers it.
-fn resolve_beliefs(hs: &HandState, board: &[u8]) -> [BeliefState; 2] {
-    let mut beliefs = [hs.ranges[0].clone(), hs.ranges[1].clone()];
+fn resolve_beliefs(hs: &HandState, ranges: &[BeliefState; 2], board: &[u8]) -> [BeliefState; 2] {
+    let mut beliefs = ranges.clone();
     for b in &mut beliefs {
         b.remove_board(board);
     }

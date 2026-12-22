@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::games::blueprint::BlueprintHoldem;
 use crate::games::{IndexedGame, Layout, Span};
+use crate::util::huge_pages::advise_huge_pages;
 
 /// A key's probabilities live at `offset = packed >> 4`, `len = packed & 0xF`.
 #[derive(Clone, Copy)]
@@ -223,6 +224,7 @@ impl CompactPolicy {
             )));
         }
         let mut probs = vec![0u16; layout.total_slots()];
+        advise_huge_pages(&mut probs);
         let mut bytes = vec![0u8; 1 << 20];
         for chunk in probs.chunks_mut(bytes.len() / 2) {
             let raw = &mut bytes[..chunk.len() * 2];

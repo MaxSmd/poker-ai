@@ -52,6 +52,7 @@ tables are in its header):
 | `.with_baseline()` (VR-MCCFR control variate) | On by default; `train blueprint --no-baseline` turns it off | Unbiased variance reduction **[measured: Kuhn ~20% / Leduc ~10% lower sd]** | Third accumulator (+4 B/action f32 = **a third of the table**, +2 B lean) and ~20% fewer nodes per second on the atomic path, for an exploitability change of −6%…+11% at equal iterations **[measured: `bench_discount baseline`, Leduc + curated NLHE ≤ 12 bb]** — on those games it does not pay at equal memory and time; unmeasured at 200 bb. Baselines must be **per-action** — a per-info-set scalar cancels out algebraically and does nothing |
 | `.with_optimistic()` (predictive updates, `R += 2rₜ − r_{t−1}`) | Last-iterate experiments only | Accelerates the last iterate | We deploy the γ-averaged strategy, where it **regressed** on push/fold **[measured: 130.7 vs 111.5 mbb/g]**; extra `prev_inst` array; no multiplayer guarantee |
 | `.with_pruning()` (Regret-Based Pruning) | Deep trees under Vanilla/CFR+ where negative regret accumulates | Skips hopeless branches **[measured: Kuhn converged at ~91% of node visits]** | Partly conflicts with DCFR (β=0 keeps regrets above θ ⇒ no-op); θ must be deep relative to the game's regret scale or it breaks *mixed* equilibria (shallow θ on Kuhn: 0.1 expl) |
+| `.with_atomic_pruning()` (`train blueprint --prune=BB`) | Atomic training with β > 0 | Pluribus-style: 95% of iterations skip actions with regret below −BB that regret matching would not play, unless they end the hand; no per-action memory | **Does not pay on small exact games [measured, `bench_discount prune`, equal iterations, 6 seeds: at θ = 300 bb curated 12 bb NLHE visits 58% of the nodes but is 8× more exploitable, Leduc 87% and 1.5×; at 1000, 89% and 1.4×, Leduc 97% and equal]**. Unmeasured at 200 bb, where far more branches are hopeless; refused at β = 0, where it cannot fire |
 | `save_checkpoint` / `load_checkpoint` | Any run longer than a coffee | Atomic write (tmp+rename); resume is **bit-identical** to an uninterrupted run; interruption costs ≤ one chunk | None — always checkpoint |
 
 ## 4. Training execution paths
@@ -146,8 +147,9 @@ resets the magnitude.
 | Option | Use when | Benefits | Drawbacks |
 |---|---|---|---|
 | River re-solve (**default**) | Every river decision | Full-range vectorized CFR⁺ from the *real* public state — real pot/stacks, so bet-translation error vanishes on the deepest street; ~1–2 s/decision | — |
+| Safe river solve (**default**; `--river-trusting` for the old one, `--no-river-gadget`) | The river re-solve above | Rooted at the *opponent's* last decision with its actual bet in the menu, so the solve works out which hands bet; the opponent is held to its blueprint values (min. 20% of its range always plays on). Trusting the blueprint instead raised 47% into a half-pot bet and gave a best response 1.21 bb of a 4 bb pot; this 19% and 0.05 bb **[measured on one river with a solved one-raise blueprint; not yet on the trained blueprint or against Slumbot — `scripts/river_check.sh`]** | The tree also covers the opponent's other actions, so a solve costs more (`play river` prints s/solve) |
 | `--resolve-turn` (**off by default**) | Turn decisions | Re-solves the turn with the K-continuation leaf. Off because it over-folds: on 792 replayed Slumbot turn leads it folds 81% (Slumbot 43%, blueprint 40%) — the leaf lets the opponent choose the river pot size per hand | `--turn-full-river` solves the real river betting instead (exact; 798 s/decision, offline only) |
-| `--search` (off by default) | Flop and turn decisions where the abstraction is in sync | Depth-limited MCCFR in the blueprint's own game; at each leaf both players pick one of four blueprint continuations (unbiased / fold- / call- / raise-biased) and the hand is rolled out (Modicum, Pluribus) — no pot-scale stand-in leaf. Gated by the explicit oracle (0.010 bb with a check-down continuation); on 600 replayed spots each it moved flop c-bet 0.28→0.54, flop fold 0.56→0.45, turn lead 0.19→0.42, turn fold 0.39→0.43 (Slumbot 0.58 / 0.49 / 0.33 / 0.35), 0.12 s/decision | Quality bounded by the blueprint it rolls out with; `--search-iters` trades time for convergence; in a 10k match it turned the big blind hyper-aggressive (flop lead 53%, check-raise 51%; Slumbot 16% / 7%), which more iterations did not cure |
+| `--search` (off by default) | Flop and turn decisions where the abstraction is in sync | Depth-limited search in the blueprint's own game, vectorized over both whole ranges (Linear CFR, warm-started at the blueprint); at each leaf both players pick one of four blueprint continuations (unbiased / fold- / call- / raise-biased), valued exactly on a sampled runout (Modicum, Pluribus). Safe by default: a gadget lets each opponent hand take its blueprint value instead. **[measured vs Slumbot: safe −6.8 ± 22.0 over 20k hands; blueprint alone −19.6 ± 27 over 10k; `--search-unsafe` −32.2 ± 21.2 and −33.6 ± 24.1]** | 6 s per flop, 2 s per turn decision (`--search-flop-ms`, `--search-ms`); quality bounded by the blueprint it continues with |
 | `--turn-checkdown` | Speed A/Bs | Turn resolves fall back to the K-continuation check-down cut | Reintroduces the leaf model the full-river mode removes |
 | `--resolve-flop` | Flop decisions (experimental) | K-continuation cut at the undealt turn | Slowest; leaf model on the turn boundary |
 | Continual re-solving (**default**) | Multiple resolves per hand | Carries the opponent's CFVs **at the child our action reached** and gadget-constrains the next resolve **within the street** (opponent actions leave the carry as a safe upper bound); dropped at each board reveal, where it would average over the new card; our own range is updated with the resolve's played (purified) strategy, never the blueprint's. Before 2026-09 the bot carried root CFVs across streets and used blueprint likelihoods | `--no-continual` for independent per-decision resolves |
@@ -180,7 +182,7 @@ train [iters] [stack_bb] [seed]            push/fold trainer (HashMap path)
       --chunk=N --expl-every=N             progress/checkpoint/eval cadence
       --data=DIR                           artifact directory (default data/)
 train blueprint [iters] [stack] [seed]     full HU blueprint
-      --cap=N|P,F,T,R --soa --atomic --data=DIR    (see README §3; measure with play expl)
+      --cap=N|P,F,T,R --soa --atomic --prune=BB --data=DIR    (see README §3; measure with play expl)
 train compare                              before/after table of the refinements
 cluster [cap] [seed] [flop turn river]     card abstraction build
       --data=DIR                           output directory (default data/)
@@ -190,7 +192,8 @@ memory_estimate [flop turn river]          exact footprint matrix (2p + 6-max)
       POKER_AI_ESTIMATE_STATES=N           betting-tree memo cap
       POKER_AI_ESTIMATE_CAPS="2;3;3,2,2,1" cap rows (per-street specs allowed)
 play slumbot [hands]                       live match vs slumbot.com (raw + luck-adjusted bb/100 ± CI)
-      --cap=N|P,F,T,R --no-resolve --resolve-turn --resolve-flop --search --search-iters=N
+      --cap=N|P,F,T,R --no-resolve --resolve-turn --resolve-flop
+      --search --search-ms=N --search-flop-ms=N --no-search-flop --search-unsafe --search-k=K --search-bias=X
       --turn-full-river --runout-sample=N --no-continual
       --iters=N --turn-iters=N --river-cap=N --continuations=L --purify=X --seed=N
       --log-hands=PATH --token=T | --username=U --password=P

@@ -129,7 +129,7 @@ fn main() {
         }
         Some("blueprint") => {
             let allowed =
-                ["cap", "soa", "atomic", "parallel", "optimistic", "resume", "no-baseline", "discount"];
+                ["cap", "soa", "atomic", "parallel", "optimistic", "resume", "no-baseline", "discount", "prune"];
             check_flags(&args, 2, &allowed, 3);
             blueprint::run_blueprint(&args)
         }

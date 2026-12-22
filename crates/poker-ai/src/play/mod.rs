@@ -27,5 +27,5 @@ pub mod protocol;
 pub mod slumbot;
 pub mod tracker;
 
-pub use bot::{Bot, BotConfig, DecisionPath, DecisionTrace, HandState};
+pub use bot::{Bot, BotConfig, DecisionPath, DecisionTrace, HandState, RiverCheck, RIVER_ARMS};
 pub use policy::CompactPolicy;

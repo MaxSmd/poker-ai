@@ -39,6 +39,7 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use poker_core::action::Action;
 use poker_core::state::{GameState, NO_CARD};
 
 use crate::abstraction::features::{combo_cards, PreparedRunout, PreparedShowdown};
@@ -48,6 +49,7 @@ use keys::MARKER_GADGET;
 use node::{NodeKind, NodeStore};
 
 pub use keys::subgame_info_key;
+pub(crate) use node::valid_reach;
 
 /// A solved vectorized subgame (mirrors [`Resolved`](crate::validation::resolving::subgame::Resolved)).
 pub struct VectorResolved {
@@ -110,11 +112,24 @@ pub struct ResolveConfig {
     /// the exact sweep is affordable, and its output is the safety guarantee
     /// the next continual resolve is constrained by.
     pub runout_sample: usize,
+    /// For a solve rooted at the opponent's decision
+    /// ([`VectorCfr::after_opponent`]): the least probability with which each
+    /// opponent hand is taken to have played the action it did play.  An
+    /// action the solve would never have used otherwise leads to a node nobody
+    /// reaches, where our strategy is whatever CFR left there.
+    pub observed_floor: f64,
+    /// With a gadget: the least probability with which each opponent hand is
+    /// taken to play the subgame rather than bank its guarantee.  Where the
+    /// guarantee is generous every hand banks it, nothing is left to train our
+    /// strategy against, and it stays arbitrary — safe on paper, but giving
+    /// away the whole guarantee.  The floor keeps it a good answer to the
+    /// range as well.
+    pub follow_floor: f64,
 }
 
 impl Default for ResolveConfig {
     fn default() -> Self {
-        Self { raise_cap: u32::MAX, continuations: vec![0.0], full_river: false, runout_sample: 0 }
+        Self { raise_cap: u32::MAX, continuations: vec![0.0], full_river: false, runout_sample: 0, observed_floor: 0.0, follow_floor: 0.0 }
     }
 }
 
@@ -172,6 +187,17 @@ pub struct VectorCfr {
     /// whose post-leaf adaptation the resolve must be robust to (only used when
     /// `scales.len() > 1`).
     chooser: usize,
+    /// Our decision: `inner_root` itself, or the child the opponent's observed
+    /// action leads to ([`after_opponent`](Self::after_opponent)).
+    decision: usize,
+    /// The action path from the root to `decision`: empty, or that one action.
+    decision_path: Vec<u8>,
+    /// The menu at `decision`.
+    decision_actions: Vec<Action>,
+    /// The opponent's action at the root, when the root is its decision.
+    observed: Option<Action>,
+    observed_floor: f64,
+    follow_floor: f64,
     /// The betting-tree root *before* any gadget wrap (`== root` without one);
     /// CFV extraction always evaluates from here.
     inner_root: usize,
@@ -190,11 +216,32 @@ impl VectorCfr {
     /// state) over the two belief ranges, shaped by `cfg`.  Solved with CFR⁺
     /// (RM⁺ + linear averaging).
     pub fn new(root: &GameState, beliefs: &[BeliefState], cfg: &ResolveConfig) -> Self {
+        Self::rooted(root, beliefs, cfg, None)
+    }
+
+    /// A solve for our decision **after** the opponent's action `observed`,
+    /// rooted at the opponent's decision `root`.  `beliefs` are the ranges
+    /// *before* that action.
+    ///
+    /// Rooted at our own decision instead, the solve needs the opponent's
+    /// range after the action, and the only source for it is a model of how
+    /// the opponent acts — the blueprint.  Where that model is off, the solve
+    /// exploits a mistake the opponent does not make.  Here the solve works out
+    /// for itself which hands take the action (Pluribus roots at the start of
+    /// the betting round for the same reason).  `observed` joins the root menu
+    /// at its exact size.
+    pub fn after_opponent(root: &GameState, beliefs: &[BeliefState], cfg: &ResolveConfig, observed: Action) -> Self {
+        Self::rooted(root, beliefs, cfg, Some(observed))
+    }
+
+    fn rooted(root: &GameState, beliefs: &[BeliefState], cfg: &ResolveConfig, observed: Option<Action>) -> Self {
         assert_eq!(beliefs.len(), 2, "heads-up vectorized resolving needs two ranges");
-        let ResolveConfig { raise_cap, continuations, full_river, runout_sample } = cfg.clone();
+        let ResolveConfig { raise_cap, continuations, full_river, runout_sample, observed_floor, follow_floor } = cfg.clone();
         assert!(!continuations.is_empty(), "need at least one continuation");
         let board = root.board;
-        let chooser = 1 - root.current_player();
+        // The opponent of the player this solve is for: it acts at the root only
+        // when we solve from its observed action.
+        let chooser = if observed.is_some() { root.current_player() } else { 1 - root.current_player() };
         let big_blind = root.big_blind as f64;
 
         // Initial reaches = belief marginals with board cards removed (the
@@ -241,6 +288,12 @@ impl VectorCfr {
             raise_cap,
             scales: continuations,
             chooser,
+            decision: 0,
+            decision_path: Vec::new(),
+            decision_actions: Vec::new(),
+            observed,
+            observed_floor,
+            follow_floor,
             inner_root: 0,
             carried: None,
             scratch: solve::Scratch::default(),
@@ -256,7 +309,33 @@ impl VectorCfr {
         };
         me.root = me.build(root.clone(), Vec::new(), 0, root_prep);
         me.inner_root = me.root;
+        me.decision = me.root;
+        me.decision_actions = me.menu(root, 0, &[]);
+        if let Some(observed) = observed {
+            let i = me.decision_actions.iter().position(|&a| a == observed).expect("the observed action is in the root menu");
+            let NodeKind::Decision { children, .. } = &me.kinds[me.root] else {
+                panic!("the observed action needs a decision to be taken at");
+            };
+            me.decision = children[i];
+            me.decision_path = vec![i as u8];
+            let mut next = root.clone();
+            next.apply_action(observed);
+            let raises = (next.current_bet > root.current_bet) as u32;
+            me.decision_actions = me.menu(&next, raises, &me.decision_path);
+        }
         me
+    }
+
+    /// The menu at our decision, aligned with the strategies emitted under
+    /// [`decision_path`](Self::decision_path).
+    pub fn decision_actions(&self) -> &[Action] {
+        &self.decision_actions
+    }
+
+    /// The action path from the root to our decision — the history half of its
+    /// [`subgame_info_key`].
+    pub fn decision_path(&self) -> &[u8] {
+        &self.decision_path
     }
 
     /// Constrain this resolve with the opponent's **carried counterfactual
@@ -298,13 +377,4 @@ pub fn solve_vectorized(
     let mut solver = VectorCfr::new(root, beliefs, cfg);
     solver.run(iters);
     solver.into_resolved()
-}
-
-/// The action menu at the **root** of a capped vectorized subgame —
-/// index-aligned with the per-hand distributions a resolve with this
-/// `raise_cap` emits at the root key (empty history).  Play-time resolving
-/// samples an index from the resolved distribution and looks the concrete
-/// action up here.
-pub fn capped_root_actions(root: &GameState, raise_cap: u32) -> Vec<poker_core::action::Action> {
-    build::capped_legal(root, 0, raise_cap)
 }

@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::util::rng::splitmix_stream;
 use crate::games::{CursorGame, IndexedGame, Layout, Span};
 use crate::solver::variant::Variant;
+use crate::solver::pruning::SampledPruning;
 use crate::solver::regret_table::{sr_add_with, RegretTable};
 use crate::solver::MAX_ACTIONS;
 use crate::util::rng::{sample_index, xorshift_next_unit};
@@ -46,6 +47,10 @@ use super::BASELINE_RATE;
 /// that changing the strategy-sum precision cannot perturb which trajectories a
 /// seed explores (see [`RegretStore::add_strategy`](crate::solver::regret_table::RegretStore::add_strategy)).
 pub(super) const SR_STREAM: u64 = 0x5352_524E_4447_3031;
+
+/// Salt for the draw that decides whether an iteration prunes, separate from
+/// the sampling stream for the same reason.
+const PRUNE_STREAM: u64 = 0x5052_554E_4530_3031;
 
 /// Shared atomic view over the three flat accumulator arrays.  Constructed
 /// from an exclusive borrow of the table; all access goes through per-slot
@@ -128,15 +133,19 @@ impl AtomicTable<'_> {
 
     /// The traverser's regret update: per-action lazy DCFR discount + add of
     /// the instantaneous regret, each slot one CAS (mirrors the serial
-    /// `SoaMccfr::update_regret` arithmetic: f64 math, f32 store).
+    /// `SoaMccfr::update_regret` arithmetic: f64 math, f32 store).  Actions
+    /// set in the `pruned` bitmask were not valued and keep their regret.
     #[inline]
-    fn add_regret(&self, at: Span, util: &[f64], node_value: f64, pos: f64, neg: f64, discount: bool) {
+    fn add_regret<G: IndexedGame>(&self, at: Span, util: &[f64], node_value: f64, ctx: &Ctx<'_, G>, pruned: u8) {
         for (a, &u) in util.iter().enumerate().take(at.n) {
+            if pruned & (1 << a) != 0 {
+                continue;
+            }
             let inst = u - node_value;
             rmw(self.regret, at.base + a, |r32| {
                 let mut r = r32 as f64;
-                if discount {
-                    r *= if r > 0.0 { pos } else { neg };
+                if ctx.discount {
+                    r *= if r > 0.0 { ctx.pos } else { ctx.neg };
                 }
                 (r + inst) as f32
             });
@@ -177,6 +186,9 @@ struct Ctx<'a, G: IndexedGame> {
     neg: f64,
     discount: bool,
     strategy_weight: f64,
+    /// Actions with regret below this are skipped this iteration; `-∞` on a
+    /// full traversal.
+    prune_below: f32,
 }
 
 fn sign(traverser: usize) -> f64 {
@@ -224,17 +236,28 @@ fn traverse<G: IndexedGame>(
     if player == traverser {
         let mut util = [0.0f64; MAX_ACTIONS];
         let mut node_value = 0.0;
+        let mut pruned = 0u8;
         for a in 0..num_actions {
             CursorGame::apply(game, cursor, a, acts[a]);
+            if strategy[a] == 0.0
+                && load(ctx.table.regret, at.base + a) < ctx.prune_below
+                && !CursorGame::is_terminal(game, cursor)
+            {
+                CursorGame::undo(game, cursor);
+                pruned |= 1 << a;
+                continue;
+            }
             util[a] = traverse(ctx, cursor, traverser, rng, sr, visited);
             CursorGame::undo(game, cursor);
             node_value += strategy[a] * util[a];
         }
-        ctx.table.add_regret(at, &util[..num_actions], node_value, ctx.pos, ctx.neg, ctx.discount);
+        ctx.table.add_regret(at, &util[..num_actions], node_value, ctx, pruned);
         if ctx.use_baseline {
             let sgn = sign(traverser);
             for (a, &u) in util.iter().enumerate().take(num_actions) {
-                ctx.table.baseline_ema(at, a, sgn * u);
+                if pruned & (1 << a) == 0 {
+                    ctx.table.baseline_ema(at, a, sgn * u);
+                }
             }
         }
         node_value
@@ -273,6 +296,7 @@ pub(super) struct AtomicRun {
     pub base_iter: u64,
     pub iters: u64,
     pub threads: usize,
+    pub pruning: Option<SampledPruning>,
 }
 
 /// Run `run.iters` lock-free iterations over `run.threads` OS threads,
@@ -284,7 +308,7 @@ pub(super) fn run_atomic<G: IndexedGame + Sync>(
     table: &mut RegretTable,
     run: AtomicRun,
 ) -> u64 {
-    let AtomicRun { variant, use_baseline, seed, base_iter, iters, threads } = run;
+    let AtomicRun { variant, use_baseline, seed, base_iter, iters, threads, pruning } = run;
     let threads = threads.max(1);
     assert!(
         !use_baseline || table.has_baseline(),
@@ -315,6 +339,16 @@ pub(super) fn run_atomic<G: IndexedGame + Sync>(
                             (d.positive_factor(t), d.negative_factor(t), d.strategy_weight(t))
                         }
                     };
+                    let prune_below = match pruning {
+                        Some(p)
+                            if t >= p.start
+                                && xorshift_next_unit(&mut splitmix_stream(seed ^ PRUNE_STREAM, t))
+                                    < SampledPruning::SKIP_SHARE =>
+                        {
+                            -p.threshold as f32
+                        }
+                        _ => f32::NEG_INFINITY,
+                    };
                     let ctx = Ctx {
                         game,
                         table: &table,
@@ -323,6 +357,7 @@ pub(super) fn run_atomic<G: IndexedGame + Sync>(
                         neg,
                         discount: matches!(variant, Variant::Dcfr(_)),
                         strategy_weight,
+                        prune_below,
                     };
                     let mut rng = splitmix_stream(seed, t);
                     // Rounding draws come from a stream of their own, so the

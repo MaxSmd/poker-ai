@@ -22,8 +22,9 @@ see [summary.md](summary.md).
    Kuhn/Leduc against the full-traversal CFR oracle.
 3. **Evaluation** (`evaluation/`) — vectorized abstract-game best response and
    push/fold exploitability, the two metrics cheap enough to run in the loop.
-4. **Resolving** (`resolving/`) — belief-state tracking and the vectorized
-   public-tree solver the live bot re-solves with.
+4. **Resolving** (`resolving/`) — belief-state tracking, the vectorized
+   public-tree solver the live bot re-solves the river with, and the
+   depth-limited flop/turn search (`vector_search/`).
 5. **Validation** (`validation/`) — the oracles all of the above are gated
    against, and the only part of the tree that never ships: Kuhn/Leduc/curated
    NLHE, full-traversal CFR, exact best response, Local Best Response, AIVAT,

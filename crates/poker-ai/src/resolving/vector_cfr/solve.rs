@@ -22,6 +22,8 @@ use std::sync::Mutex;
 
 use rayon::prelude::*;
 
+use poker_core::action::Action;
+
 use super::keys::{info_key, MARKER_GADGET};
 use super::node::{cfv_terminal_values, valid_reach_into, Env, NodeKind, NodeStore};
 use super::{VectorCfr, VectorResolved};
@@ -172,6 +174,46 @@ impl VectorCfr {
         self.opponent_cfvs_at(self.inner_root, &reach_me)
     }
 
+    /// The opponent's range at our decision: its prior, narrowed by the solved
+    /// probability of its observed action when the root is its decision.
+    pub fn opponent_range(&self) -> [f64; NUM_COMBOS] {
+        let mut reach = if self.chooser == 0 { self.reach0 } else { self.reach1 };
+        let (Some(&a), NodeKind::Decision { store, .. }) = (self.decision_path.first(), &self.kinds[self.inner_root]) else {
+            return reach;
+        };
+        let store = Self::store(&self.stores, *store);
+        let mut sigma = vec![0.0; store.num_actions * NUM_COMBOS];
+        store.average_into(&mut sigma, &mut [0.0; NUM_COMBOS]);
+        let a = a as usize;
+        for (r, &s) in reach.iter_mut().zip(&sigma[a * NUM_COMBOS..(a + 1) * NUM_COMBOS]) {
+            *r *= s.max(self.observed_floor);
+        }
+        reach
+    }
+
+    /// How often `reach_me` raises (or bets) and folds at our decision under
+    /// the average strategy.
+    pub fn raise_and_fold(&self, reach_me: &[f64; NUM_COMBOS]) -> (f64, f64) {
+        let NodeKind::Decision { store, .. } = &self.kinds[self.decision] else {
+            panic!("our decision is not a decision node");
+        };
+        let store = Self::store(&self.stores, *store);
+        let mut sigma = vec![0.0; store.num_actions * NUM_COMBOS];
+        store.average_into(&mut sigma, &mut [0.0; NUM_COMBOS]);
+        let freq = |want: fn(&Action) -> bool| {
+            let played = self.decision_actions.iter().zip(sigma.chunks(NUM_COMBOS)).filter(|(a, _)| want(a));
+            let sum: f64 = played.map(|(_, s)| s.iter().zip(reach_me).map(|(s, r)| s * r).sum::<f64>()).sum();
+            sum / reach_me.iter().sum::<f64>()
+        };
+        let can_call = self.decision_actions.iter().any(|a| matches!(a, Action::Call | Action::Check));
+        let raises = if can_call {
+            freq(|a| matches!(a, Action::Raise(_) | Action::AllIn))
+        } else {
+            0.0
+        };
+        (raises, freq(|a| matches!(a, Action::Fold)))
+    }
+
     /// The opponent's per-hand counterfactual values at the node our root
     /// action `action` leads to — the carry for the **next** resolve, which is
     /// rooted after that action, not at this resolve's root.
@@ -206,12 +248,13 @@ impl VectorCfr {
     /// not produce.
     ///
     /// `None` when the child is terminal (our fold ends the hand) or no hand
-    /// of ours takes the action.  Panics if the root is not our decision.
+    /// of ours takes the action.  Panics if our
+    /// decision is a terminal.
     pub fn opponent_cfvs_after(&mut self, action: usize, played: &[f64; NUM_COMBOS]) -> Option<[f64; NUM_COMBOS]> {
-        let NodeKind::Decision { player, children, .. } = &self.kinds[self.inner_root] else {
-            panic!("resolve root is not a decision node");
+        let NodeKind::Decision { player, children, .. } = &self.kinds[self.decision] else {
+            panic!("our decision is not a decision node");
         };
-        assert_ne!(*player, self.chooser, "the root must be our decision, not the opponent's");
+        assert_ne!(*player, self.chooser, "the decision must be ours, not the opponent's");
         let child = children[action];
         if matches!(self.kinds[child], NodeKind::Fold { .. }) {
             return None;
@@ -234,12 +277,12 @@ impl VectorCfr {
     /// reference point of the terminal payoffs cancels.  `None` if `hand`
     /// shares a card with the board or with every opponent hand in range.
     pub fn root_action_values(&mut self, hand: usize) -> Option<Vec<f64>> {
-        let NodeKind::Decision { player, children, .. } = &self.kinds[self.inner_root] else {
-            panic!("resolve root is not a decision node");
+        let NodeKind::Decision { player, children, .. } = &self.kinds[self.decision] else {
+            panic!("our decision is not a decision node");
         };
         let me = *player;
         let children = children.clone();
-        let reach_opp = if me == 0 { self.reach1 } else { self.reach0 };
+        let reach_opp = self.opponent_range();
         let mut mass = [0.0; NUM_COMBOS];
         valid_reach_into(&self.board, &reach_opp, &mut mass);
         if mass[hand] <= 0.0 {
@@ -250,7 +293,7 @@ impl VectorCfr {
             children
                 .into_iter()
                 .map(|child| {
-                    Self::eval_average(env, stores, scratch, child, &reach_opp, me, &mut raw);
+                    Self::eval_average(env, stores, scratch, child, &reach_opp, me, false, &mut raw);
                     raw[hand] / mass[hand]
                 })
                 .collect()
@@ -261,19 +304,39 @@ impl VectorCfr {
     /// Opponent CFVs at `node` with our reach `reach_me`, normalized per
     /// opponent hand by our valid (card-compatible) reach mass.
     fn opponent_cfvs_at(&mut self, node: usize, reach_me: &[f64; NUM_COMBOS]) -> [f64; NUM_COMBOS] {
+        let reach_opp = if self.chooser == 0 { self.reach0 } else { self.reach1 };
+        let mut out = self.opponent_values(node, reach_me, false);
+        for (o, &prior) in out.iter_mut().zip(&reach_opp) {
+            if prior <= 0.0 {
+                *o = 0.0;
+            }
+        }
+        out
+    }
+
+    /// The most each opponent hand can win (bb) from our decision on against
+    /// the solved strategy played by `reach_me`, whatever range the solve
+    /// assumed for the opponent.
+    pub fn opponent_best_response(&mut self, reach_me: &[f64; NUM_COMBOS]) -> [f64; NUM_COMBOS] {
+        self.opponent_values(self.decision, reach_me, true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn opponent_cfvs_at_decision(&mut self, reach_me: &[f64; NUM_COMBOS]) -> [f64; NUM_COMBOS] {
+        self.opponent_values(self.decision, reach_me, false)
+    }
+
+    fn opponent_values(&mut self, node: usize, reach_me: &[f64; NUM_COMBOS], best: bool) -> [f64; NUM_COMBOS] {
         let opp = self.chooser;
-        let reach_opp = if opp == 0 { self.reach0 } else { self.reach1 };
         let mut raw = vec![0.0; NUM_COMBOS];
         self.with_env(|env, stores, scratch| {
-            Self::eval_average(env, stores, scratch, node, reach_me, opp, &mut raw)
+            Self::eval_average(env, stores, scratch, node, reach_me, opp, best, &mut raw)
         });
         let mut mass = [0.0; NUM_COMBOS];
         valid_reach_into(&self.board, reach_me, &mut mass);
         let mut out = [0.0; NUM_COMBOS];
-        for (o, (&v, (&m, &prior))) in
-            out.iter_mut().zip(raw.iter().zip(mass.iter().zip(reach_opp.iter())))
-        {
-            if m > 0.0 && prior > 0.0 {
+        for (o, (&v, &m)) in out.iter_mut().zip(raw.iter().zip(&mass)) {
+            if m > 0.0 {
                 *o = v / m;
             }
         }
@@ -283,7 +346,9 @@ impl VectorCfr {
     /// Expected value per `player` hand under the stored **average** strategy
     /// (both seats), weighted by the other seat's reach, into `out` — the
     /// evaluation (no-update) counterpart of [`cfr`](Self::cfr) used for CFV
-    /// extraction.
+    /// extraction.  With `best`, `player` best-responds instead of following
+    /// its average strategy.
+    #[allow(clippy::too_many_arguments)]
     fn eval_average(
         env: &Env<'_>,
         stores: &[Mutex<NodeStore>],
@@ -291,6 +356,7 @@ impl VectorCfr {
         id: usize,
         reach_other: &[f64; NUM_COMBOS],
         player: usize,
+        best: bool,
         out: &mut [f64],
     ) {
         match &env.kinds[id] {
@@ -319,7 +385,7 @@ impl VectorCfr {
                 let mut cv = scratch.take(NUM_COMBOS);
                 for &(c, child) in children {
                     let ro = without_card(reach_other, c, env.cards);
-                    Self::eval_average(env, stores, scratch, child, &ro, player, &mut cv);
+                    Self::eval_average(env, stores, scratch, child, &ro, player, best, &mut cv);
                     zero_card(&mut cv, c, env.cards);
                     add_into(out, &cv);
                 }
@@ -333,21 +399,25 @@ impl VectorCfr {
                 let mut sigma = scratch.take(a * NUM_COMBOS);
                 let mut total = scratch.take(NUM_COMBOS);
                 Self::store(stores, *store).average_into(&mut sigma, &mut total);
-                out.fill(0.0);
+                out.fill(if best && *p == player { f64::NEG_INFINITY } else { 0.0 });
                 let mut cv = scratch.take(NUM_COMBOS);
                 for (ai, &child) in children.iter().enumerate() {
                     let span = ai * NUM_COMBOS..(ai + 1) * NUM_COMBOS;
                     if *p == player {
-                        Self::eval_average(env, stores, scratch, child, reach_other, player, &mut cv);
+                        Self::eval_average(env, stores, scratch, child, reach_other, player, best, &mut cv);
+                        if best {
+                            for (o, &c) in out.iter_mut().zip(cv.iter()) {
+                                *o = o.max(c);
+                            }
+                            continue;
+                        }
                         for ((o, &s), &c) in out.iter_mut().zip(&sigma[span]).zip(cv.iter()) {
                             *o += s * c;
                         }
                     } else {
                         let mut ro = *reach_other;
-                        for (r, &s) in ro.iter_mut().zip(&sigma[span]) {
-                            *r *= s;
-                        }
-                        Self::eval_average(env, stores, scratch, child, &ro, player, &mut cv);
+                        env.push_reach(id, ai, &mut ro, &sigma[span]);
+                        Self::eval_average(env, stores, scratch, child, &ro, player, best, &mut cv);
                         for (o, &c) in out.iter_mut().zip(cv.iter()) {
                             *o += c;
                         }
@@ -412,6 +482,10 @@ impl VectorCfr {
             cards: &self.cards,
             carried: self.carried.as_deref(),
             chooser: self.chooser,
+            floors: [
+                self.decision_path.first().map(|&a| (self.inner_root, a as usize, self.observed_floor)),
+                (self.root != self.inner_root).then_some((self.root, 1, self.follow_floor)),
+            ],
         };
         f(&env, &self.stores, &mut self.scratch)
     }
@@ -558,10 +632,7 @@ impl VectorCfr {
                     } else {
                         Self::for_each_child(scratch, parallel, &mut child_v, |i, sc, slot| {
                             let mut rt = *reach_tr;
-                            let sg = &sigma[i * NUM_COMBOS..(i + 1) * NUM_COMBOS];
-                            for (r, &s) in rt.iter_mut().zip(sg) {
-                                *r *= s;
-                            }
+                            env.push_reach(id, i, &mut rt, &sigma[i * NUM_COMBOS..(i + 1) * NUM_COMBOS]);
                             let child = children[i];
                             Self::cfr(env, stores, sc, child, &rt, reach_op, traverser, t, depth + 1, slot);
                         });
@@ -611,10 +682,7 @@ impl VectorCfr {
                     // into the counterfactual weight) and sum over actions.
                     Self::sum_children(scratch, parallel, a, out, |i, sc, cv| {
                         let mut ro = *reach_op;
-                        let sg = &sigma[i * NUM_COMBOS..(i + 1) * NUM_COMBOS];
-                        for (r, &s) in ro.iter_mut().zip(sg) {
-                            *r *= s;
-                        }
+                        env.push_reach(id, i, &mut ro, &sigma[i * NUM_COMBOS..(i + 1) * NUM_COMBOS]);
                         let child = children[i];
                         Self::cfr(env, stores, sc, child, reach_tr, &ro, traverser, t, depth + 1, cv);
                     });

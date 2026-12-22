@@ -44,6 +44,13 @@ impl BeliefState {
         s
     }
 
+    /// The range with hands in proportion to `weights` (per combo).
+    pub fn from_weights(weights: &[f64; NUM_COMBOS]) -> Self {
+        let mut s = Self { probs: weights.to_vec() };
+        s.normalize();
+        s
+    }
+
     /// Zero out every hand that shares a card with `board` (card removal) and
     /// renormalize.  `board` cards are the community cards visible at the resolve
     /// root.

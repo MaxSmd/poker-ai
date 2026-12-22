@@ -6,6 +6,6 @@
 //! oracle, and lives in [`crate::validation::resolving`].
 
 pub mod belief_state;
-pub mod depth_limited;
+pub mod blueprint_values;
 pub mod vector_cfr;
 pub mod vector_search;

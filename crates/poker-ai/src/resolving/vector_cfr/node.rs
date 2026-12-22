@@ -280,6 +280,23 @@ pub(super) struct Env<'a> {
     pub(super) carried: Option<&'a [f64; NUM_COMBOS]>,
     /// The constrained opponent (the gadget's owner).
     pub(super) chooser: usize,
+    /// Opponent actions played with at least some probability by every hand, as
+    /// `(node, action, probability)`: its observed action
+    /// ([`observed_floor`](super::ResolveConfig::observed_floor)) and the
+    /// gadget's Follow ([`follow_floor`](super::ResolveConfig::follow_floor)).
+    pub(super) floors: [Option<(usize, usize, f64)>; 2],
+}
+
+impl Env<'_> {
+    /// `reach` below action `ai` of decision `id`, played with probability
+    /// `sigma`.
+    pub(super) fn push_reach(&self, id: usize, ai: usize, reach: &mut [f64; NUM_COMBOS], sigma: &[f64]) {
+        let floored = self.floors.iter().flatten().find(|f| (f.0, f.1) == (id, ai));
+        let floor = floored.map_or(0.0, |f| f.2);
+        for (r, &s) in reach.iter_mut().zip(sigma) {
+            *r *= s.max(floor);
+        }
+    }
 }
 
 /// Values at the gadget's Terminate terminal, for `player`'s hands weighted by
@@ -347,9 +364,8 @@ pub(super) fn valid_reach_into(board: &[u8; 5], reach: &[f64; NUM_COMBOS], out: 
 }
 
 
-/// Owned-array form of [`valid_reach_into`] — the shape the tests assert on.
-#[cfg(test)]
-pub(super) fn valid_reach(board: &[u8; 5], reach: &[f64; NUM_COMBOS]) -> [f64; NUM_COMBOS] {
+/// Owned-array form of [`valid_reach_into`].
+pub(crate) fn valid_reach(board: &[u8; 5], reach: &[f64; NUM_COMBOS]) -> [f64; NUM_COMBOS] {
     let mut out = [0.0; NUM_COMBOS];
     valid_reach_into(board, reach, &mut out);
     out

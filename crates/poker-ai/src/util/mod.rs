@@ -7,5 +7,6 @@
 pub mod cli;
 pub mod combos;
 pub mod hash;
+pub mod huge_pages;
 pub mod rng;
 pub mod stats;

@@ -13,6 +13,7 @@ use poker_ai::play::policy::{write_dense_policy, write_policy};
 use poker_ai::solver::variant::Variant;
 use poker_ai::solver::dcfr::Discount;
 use poker_ai::solver::mccfr::Mccfr;
+use poker_ai::solver::pruning::SampledPruning;
 
 use poker_ai::util::cli::strict_flag;
 
@@ -70,6 +71,23 @@ fn warn_if_discount_differs(requested: Option<Discount>, checkpoint: Variant) {
              --discount={requested} only applies to a fresh run"
         );
     }
+}
+
+/// `--prune=BB`: the regret threshold, `None` when the flag is absent.
+fn parse_prune(args: &[String]) -> Option<f64> {
+    if args.iter().any(|a| a == "--prune") {
+        refuse("--prune needs a threshold in big blinds, e.g. --prune=2000");
+    }
+    let threshold: f64 = strict_flag(args, "prune")?;
+    if !(threshold > 0.0 && threshold.is_finite()) {
+        refuse("--prune takes a positive number of big blinds");
+    }
+    Some(threshold)
+}
+
+fn refuse(why: &str) -> ! {
+    eprintln!("{why}");
+    std::process::exit(2);
 }
 
 /// The `raise_cap` W&B config value: a number for a uniform cap, as every
@@ -131,6 +149,13 @@ pub fn load_blueprint_game(dir: &Path, stack: u32, cap: RaiseCaps, verbose: bool
 ///                      per slot) and fewer memory touches per node, for a
 ///                      variance reduction `examples/bench_discount.rs` could
 ///                      not tell from zero at equal iterations
+///   --prune=BB         (with --soa --atomic) skip actions whose regret is
+///                      more than BB big blinds below zero on 95% of the
+///                      iterations, after the first fifth of the run; needs a
+///                      --discount with β > 0.  An experiment: it did not pay
+///                      on small exact games (`bench_discount prune`) and is
+///                      unmeasured at 200 bb.  Not stored in the checkpoint,
+///                      so repeat it with --resume
 ///   --resume           continue from blueprint_holdem[_soa].ckpt
 ///   --chunk=N          iterations per progress line + checkpoint (default ~1%)
 ///   --data=DIR         artifact directory (default `data/`)
@@ -144,6 +169,9 @@ pub fn run_blueprint(args: &[String]) {
     if args.iter().any(|a| a == "--soa") {
         run_blueprint_soa(args);
         return;
+    }
+    if parse_prune(args).is_some() {
+        refuse("--prune needs --soa --atomic");
     }
     let nums: Vec<&String> = args[2..].iter().filter(|a| !a.starts_with("--")).collect();
     let iters: u64 = nums.first().and_then(|s| s.parse().ok()).unwrap_or(1_000_000);
@@ -266,6 +294,10 @@ pub fn run_blueprint_soa(args: &[String]) {
     let discount = parse_discount(args);
 
     let mode = SoaMode::from_flags(atomic_threads, parallel_batch);
+    let prune = parse_prune(args);
+    if prune.is_some() && atomic_threads.is_none() {
+        refuse("--prune needs --atomic");
+    }
 
     let dir = data_dir(args);
     std::fs::create_dir_all(&dir).expect("create data directory");
@@ -293,11 +325,19 @@ pub fn run_blueprint_soa(args: &[String]) {
             s
         }
     };
+    let solver = match prune {
+        Some(_) if !solver.variant().accumulates_negative_regret() => {
+            refuse("--prune does nothing under this discount schedule (beta = 0): train with e.g. --discount=1.5,0.5,2")
+        }
+        Some(threshold) => solver.with_atomic_pruning(SampledPruning { threshold, start: iters / 5 }),
+        None => solver,
+    };
     // From the solver, not the flags: a resumed run keeps the checkpoint's.
     let feat = format!(
-        "{}+cap={cap}+soa+{}",
+        "{}+cap={cap}+soa+{}{}",
         solver_label(solver.variant(), solver.uses_baseline()),
-        mode.label()
+        mode.label(),
+        prune.map(|t| format!("+prune({t}bb)")).unwrap_or_default()
     );
     println!(
         "Training heads-up NLHE blueprint (SoA store): {iters} iters, {stack_bb}bb stacks, seed {seed} [{feat}]"

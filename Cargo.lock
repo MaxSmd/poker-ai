@@ -509,6 +509,7 @@ name = "poker-ai"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "libc",
  "poker-core",
  "rayon",
  "serde",

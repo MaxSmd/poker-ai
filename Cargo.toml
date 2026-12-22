@@ -5,6 +5,12 @@ members = [
 ]
 resolver = "2"
 
+# Whole-program optimization across both crates: training visits 12-17% more
+# nodes per second (`bench_train_paths big`, M1), for a slower release build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # CFR training/evaluation is numeric hot-loop code: unoptimized test builds run
 # it 20-50x slower, which made `cargo test` take minutes. Optimize test builds
 # (debug assertions stay on) so the full suite is a routine pre-commit gate.

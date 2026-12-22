@@ -20,7 +20,7 @@
 //!
 //! ## When RBP can fire at all
 //!
-//! **RBP does nothing under the production discount schedule, and that is a
+//! **RBP does nothing under the default discount schedule, and that is a
 //! property of the regime, not of (θ, K).**  DCFR scales accumulated negative
 //! regret by `β/(β+1)` every iteration, so at `β = 0`
 //! ([`Discount::RECOMMENDED`](crate::solver::dcfr::Discount::RECOMMENDED)) it is
@@ -29,7 +29,12 @@
 //! reports "INERT — pruning never fired" for every swept `(θ, K)` under that
 //! schedule.
 //!
-//! So RBP is kept, not deleted, but it is **gated to the regimes where it
+//! The production retrain (`scripts/retrain.sh`) now runs `β = 0.5`, where
+//! negative regret does build up; [`SampledPruning`] is the form of pruning
+//! the atomic trainer has for it (`train blueprint --prune=BB`, off by
+//! default).
+//!
+//! //! So RBP is kept, not deleted, but it is **gated to the regimes where it
 //! fires**: vanilla CFR and DCFR with `β > 0` (e.g. Linear CFR), which
 //! [`Variant::accumulates_negative_regret`](crate::solver::variant::Variant::accumulates_negative_regret)
 //! answers.  Enabling it elsewhere is not an error — the solver stays correct —
@@ -89,6 +94,49 @@ impl PruningConfig {
     pub fn is_refresh_iteration(&self, iteration: u64) -> bool {
         self.refresh_interval != 0 && iteration.is_multiple_of(self.refresh_interval)
     }
+}
+
+/// Pruning for the lock-free trainer
+/// ([`SoaMccfr::train_atomic`](crate::solver::mccfr::SoaMccfr::train_atomic)),
+/// in the form Pluribus used: nothing is stored per action, so it costs no
+/// memory.  On [`Self::SKIP_SHARE`] of the iterations the traverser skips an
+/// action whose regret is below `-threshold`; the rest are full traversals, so
+/// a skipped action keeps being re-examined and can come back.
+///
+/// Two actions are never skipped: one that regret matching would play (which
+/// includes every action when none has positive regret), and one that ends the
+/// hand, whose value costs nothing to look up.
+///
+/// Off by default, because on games small enough to score exactly it did not
+/// pay.  Equal iterations, `β = 0.5`, mean of 6 seeds
+/// (`examples/bench_discount.rs`, mode `prune`):
+///
+/// ```text
+///   threshold    Leduc             NLHE 4 bb         NLHE 12 bb
+///   none         100%  .0236       100%  .0182       100%  .0047
+///   3000         100%  .0243       100%  .0182       100%  .0078
+///   1000          97%  .0229       100%  .0182        89%  .0068
+///    300          87%  .0365        97%  .0189        58%  .0363
+/// ```
+///
+/// (share of nodes visited, exploitability in chips / bb).  The 200 bb
+/// blueprint has far more hopeless branches and is unmeasured.
+///
+/// Like the streak-based form above it needs a discount schedule with
+/// `β > 0`: see "When RBP can fire at all".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SampledPruning {
+    /// How far below zero, in the game's payoff unit (big blinds for the
+    /// blueprint), a regret must be.  Too small a value prunes actions that
+    /// belong in a mixed strategy.
+    pub threshold: f64,
+    /// The first iteration that may prune: early regrets are noise.
+    pub start: u64,
+}
+
+impl SampledPruning {
+    /// Share of iterations that prune (Pluribus: 95%).
+    pub const SKIP_SHARE: f64 = 0.95;
 }
 
 #[cfg(test)]

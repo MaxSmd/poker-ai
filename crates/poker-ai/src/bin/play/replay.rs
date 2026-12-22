@@ -98,19 +98,19 @@ pub(super) fn run(args: &[String]) {
 }
 
 /// Cards visible on `street` (0 preflop … 3 river).
-fn visible(board: &[u8], street: u8) -> Result<Vec<u8>, String> {
+pub(super) fn visible(board: &[u8], street: u8) -> Result<Vec<u8>, String> {
     let n = [0, 3, 4, 5][street.min(3) as usize];
     board.get(..n).map(<[u8]>::to_vec).ok_or_else(|| format!("log board has {} cards, street {street} needs {n}", board.len()))
 }
 
 /// Start offsets of each move token (`k c f b<N>`) in a Slumbot action string.
-fn token_starts(action: &str) -> Vec<usize> {
+pub(super) fn token_starts(action: &str) -> Vec<usize> {
     let b = action.as_bytes();
     (0..b.len()).filter(|&i| matches!(b[i], b'k' | b'c' | b'f' | b'b')).collect()
 }
 
 /// The move token starting at offset `at`.
-fn token_at(action: &str, at: usize) -> &str {
+pub(super) fn token_at(action: &str, at: usize) -> &str {
     let rest = &action[at..];
     let len = match rest.strip_prefix('b') {
         Some(digits) => 1 + digits.bytes().take_while(u8::is_ascii_digit).count(),
