@@ -8,19 +8,13 @@
 //! the oracle the vectorized solver is held to
 //! (`vectorized_flop_resolve_agrees_with_explicit_oracle`).
 //!
-//! The rest is the machinery that turns a solved subgame into a *safe*
-//! re-solve: [`gadget`] (the CFV gadget giving the opponent the option to opt
-//! out at their blueprint value), [`cfv`] (counterfactual values at the subgame
-//! root), [`leaf_eval`] (depth-limit leaf values), [`warm_start`] (seeding
-//! regrets from the blueprint) and [`continual`] (chaining re-solves across
-//! streets).
+//! Alongside it: [`leaf_eval`] (depth-limit leaf values) and [`warm_start`]
+//! (seeding regrets from the blueprint).  The safe re-solving gadget lives in
+//! the production solvers, each with its own tests.
 //!
 //! Belief tracking ([`crate::resolving::belief_state`]) is *not* here: it is
 //! production code, used by the live bot on every decision.
 
-pub mod cfv;
-pub mod continual;
-pub mod gadget;
 pub mod leaf_eval;
 pub mod subgame;
 pub mod warm_start;

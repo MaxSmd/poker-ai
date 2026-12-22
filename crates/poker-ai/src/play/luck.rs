@@ -1,9 +1,9 @@
 //! Luck-adjusted match scoring — an AIVAT-style chance-node control variate
 //! (Burch et al. 2018, restricted to chance events) computed per hand once
 //! both hole cards are known (Slumbot reveals its cards after every hand).
-//! The full estimator (chance + evaluated-player corrections, exact baseline)
-//! lives in [`crate::validation::evaluation::aivat`], validated on the enumerable games;
-//! this module is its live-match restriction — see there for the derivation.
+//! The full estimator also corrects for the players' own actions; this is its
+//! chance-only restriction, plus the action term for our re-solved decisions
+//! (`HandState::action_luck_chips`).
 //!
 //! At each board reveal the pot is fixed and the reveal is uniform over the
 //! unseen cards, so with the *check-down value* `v = (equity − ½) · pot` as

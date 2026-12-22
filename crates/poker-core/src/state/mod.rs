@@ -230,16 +230,6 @@ impl GameState {
         self.count_non_folded() <= 1 || self.street >= 4
     }
 
-    /// True if the current node is a chance node (street transition pending).
-    /// In this engine street transitions happen automatically inside `apply_action`,
-    /// so callers only see player-decision nodes and terminal nodes.
-    ///
-    /// This always returns `false` and exists as a placeholder for AI crates that
-    /// expect a uniform `is_chance_node` interface (e.g., when switching to an
-    /// external-sampling CFR implementation that handles chance nodes explicitly).
-    pub fn is_chance_node(&self) -> bool {
-        false
-    }
 
     /// Index of the player whose turn it is (only valid when `!is_terminal()`).
     pub fn current_player(&self) -> usize {
@@ -277,8 +267,4 @@ impl GameState {
         (player_mask & !self.folded).count_ones() as u8
     }
 
-    /// Convenience: is this player currently holding a valid (non-sentinel) hand?
-    pub fn player_has_cards(&self, player: usize) -> bool {
-        self.hole_cards[player][0] != NO_CARD && self.hole_cards[player][1] != NO_CARD
-    }
 }

@@ -26,7 +26,7 @@ mod tests;
 pub use crate::util::combos::{combo_cards, combo_index};
 
 pub use equity::{
-    draw_potential, ehs, ehs2, ehs_histogram, hand_vs_hand_equity, river_equity,
+    ehs, ehs_histogram, hand_vs_hand_equity, river_equity,
 };
 pub use ochs::{board_ochs, ochs_opponent_clusters, OCHS_K};
 pub use sweep::{

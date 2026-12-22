@@ -23,9 +23,7 @@
 //! |---|---|
 //! | [`crate::solver::mccfr`] (sampled, SoA, atomic) | [`solver::full_cfr::Cfr`] on [`games::kuhn`] / [`games::leduc`], scored by [`solver::best_response::exploitability`] |
 //! | [`crate::resolving::vector_cfr`] (vectorized public tree) | [`resolving::subgame::Subgame`] (explicit per-deal) |
-//! | [`crate::play::luck`] (chance-only control variate) | [`evaluation::aivat`] (the full AIVAT estimator) |
 //! | [`crate::games::blueprint`] mechanics | [`games::nlhe`] (curated-deal bridge) |
-//! | [`crate::solver::mccfr`] convergence on real mechanics | [`evaluation::local_br`] (sampled BR, general over [`crate::games::Game`]) |
 //!
 //! **If you are optimizing something in this module, stop.**  Slowness here is
 //! not a defect; it is what makes the answer trustworthy.  The only reason to
@@ -37,7 +35,6 @@
 //! That direction is what keeps "does this ship?" answerable by looking at the
 //! path.
 
-pub mod evaluation;
 pub mod games;
 pub mod resolving;
 pub mod solver;

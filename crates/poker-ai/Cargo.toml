@@ -8,10 +8,6 @@ name = "train"
 path = "src/bin/train/main.rs"
 
 [[bin]]
-name = "benchmark"
-path = "src/bin/benchmark.rs"
-
-[[bin]]
 name = "cluster"
 path = "src/bin/cluster.rs"
 

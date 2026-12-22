@@ -59,11 +59,6 @@ impl SlumbotClient {
         Self { agent, base: "https://slumbot.com/slumbot/api".to_string() }
     }
 
-    /// Point the client at a different server (tests / mirrors).
-    pub fn with_base(mut self, base: impl Into<String>) -> Self {
-        self.base = base.into();
-        self
-    }
 
     fn post(&self, endpoint: &str, body: serde_json::Value) -> Result<HandResponse, String> {
         let url = format!("{}/{}", self.base, endpoint);

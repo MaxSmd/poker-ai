@@ -3,8 +3,7 @@
 //! A seeded `xorshift64*` generator — small, fast, and reproducible, so the
 //! solver, evaluators, and clustering all draw the same way without a `rand`
 //! dependency.  The math here is the single source of truth previously
-//! copy-pasted across `mccfr`, `aivat`, `local_br`, `clustering`, the agent,
-//! and the test helpers.
+//! copy-pasted across `mccfr`, `clustering`, the agent, and the test helpers.
 //!
 //! Two other generators live here too, each kept bit-for-bit because seeded
 //! results elsewhere depend on its exact stream: SplitMix64 (per-iteration

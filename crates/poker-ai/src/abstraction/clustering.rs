@@ -148,11 +148,6 @@ pub fn kmeans(data: &[Vec<f64>], k: usize, seed: u64, max_iters: usize) -> KMean
     KMeans { assignments, centroids }
 }
 
-/// Convenience wrapper matching the original stub signature: cluster with a
-/// fixed seed and a reasonable iteration cap, returning just the assignments.
-pub fn kmeans_plus_plus(data: &[Vec<f64>], k: usize) -> Vec<usize> {
-    kmeans(data, k, 0xC0FF_EE12_3456_789A, 100).assignments
-}
 
 /// Globally-optimal 1-D clustering into `k` contiguous groups (Ckmeans dynamic
 /// program), for a **scalar** feature such as river equity.

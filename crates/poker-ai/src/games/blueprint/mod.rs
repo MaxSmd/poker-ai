@@ -492,8 +492,4 @@ impl BlueprintHoldem {
         out
     }
 
-    /// The per-player starting stack in chips (seat 0's; all seats equal).
-    pub fn stack_chips(&self) -> u32 {
-        self.stacks[0]
-    }
 }

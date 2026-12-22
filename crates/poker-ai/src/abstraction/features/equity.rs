@@ -2,7 +2,7 @@
 //!
 //! [`river_equity`] is the atomic one: the exact probability a hand beats a
 //! uniformly random opponent on a complete board.  Everything above it here
-//! ([`ehs`], [`ehs2`], [`draw_potential`], [`ehs_histogram`]) averages it over
+//! ([`ehs`], [`ehs_histogram`]) averages it over
 //! board completions, one hand at a time — the readable definition of each
 //! feature.  The offline build does not call these per hand; it uses the
 //! all-hands-at-once sweeps in [`super::sweep`], which are exact and ~1000×
@@ -150,34 +150,7 @@ pub fn ehs(hole: &[u8; 2], board: &[u8]) -> f64 {
     sum / n as f64
 }
 
-/// Second moment of hand strength over board completions, `E[equity²]`.
-/// Together with [`ehs`] it captures the *spread* of outcomes (a draw has the
-/// same mean as a made hand but a much wider distribution).
-pub fn ehs2(hole: &[u8; 2], board: &[u8]) -> f64 {
-    let mut sum_sq = 0.0;
-    let mut n = 0u64;
-    for_each_completion(*hole, board, |full| {
-        let e = river_equity(*hole, full);
-        sum_sq += e * e;
-        n += 1;
-    });
-    sum_sq / n as f64
-}
 
-/// Draw potential: the fraction of board completions on which the hand becomes
-/// strong (equity ≥ `0.6`).  A rough scalar proxy for upside; the histogram
-/// captures the full picture.
-pub fn draw_potential(hole: &[u8; 2], board: &[u8]) -> f64 {
-    let mut strong = 0u64;
-    let mut n = 0u64;
-    for_each_completion(*hole, board, |full| {
-        if river_equity(*hole, full) >= 0.6 {
-            strong += 1;
-        }
-        n += 1;
-    });
-    strong as f64 / n as f64
-}
 
 /// Discretized equity-distribution histogram — the feature the clusterer
 /// consumes.  Bins the river equity over all board completions into `bins`
