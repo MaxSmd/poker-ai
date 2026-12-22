@@ -413,8 +413,6 @@ mod tests {
         let game = BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(3);
         let cfg = BotConfig {
             resolve_river: false,
-            resolve_turn: false,
-            resolve_flop: false,
             resolve_desynced: false,
             search: false,
             seed: 7,

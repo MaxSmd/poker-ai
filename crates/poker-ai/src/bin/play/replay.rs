@@ -180,24 +180,20 @@ mod tests {
         assert_eq!(token_at(a, 11), "c");
     }
 
-    /// A real logged turn spot (hand 8 of the 10k log): we limp the small
-    /// blind, the flop checks through, the big blind leads the turn and we
-    /// folded.  The replay must force our two earlier moves, reach the turn
-    /// decision through the resolver, and report a distribution over the
+    /// A river spot in the log's format: we limp the small blind, flop and
+    /// turn check through, the big blind leads the river and we folded.  The
+    /// replay must force our three earlier moves, reach the river decision
+    /// through the resolver, and report a distribution over the
     /// moves legal facing a bet.
     #[test]
-    fn replays_a_logged_turn_spot() {
+    fn replays_a_logged_river_spot() {
         use poker_ai::games::blueprint::BlueprintHoldem;
         use poker_ai::play::{BotConfig, CompactPolicy};
         let cfg = BotConfig {
-            resolve_river: false,
-            resolve_turn: true,
-            resolve_flop: false,
+            resolve_river: true,
             search: false,
-            turn_iters: 20,
+            river_iters: 20,
             river_cap: 1,
-            continuations: vec![0.0],
-            runout_sample: 8,
             purify: 0.0,
             ..Default::default()
         };
@@ -208,23 +204,23 @@ mod tests {
             i: 8,
             pos: 1,
             hole: s(&["Ks", "6h"]),
-            board: s(&["9h", "7c", "6d", "2s"]),
-            action: "ck/kk/b100f".into(),
-            target: 10,
+            board: s(&["9h", "7c", "6d", "2s", "Jc"]),
+            action: "ck/kk/kk/b100f".into(),
+            target: 13,
         };
         let line = replay_one(&mut bot, &spot).expect("replays");
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["path"], "resolve");
         assert_eq!(v["logged"], "f");
-        assert_eq!(v["board"].as_array().unwrap().len(), 4);
+        assert_eq!(v["board"].as_array().unwrap().len(), 5);
         let p = |k: &str| v[k].as_f64().unwrap();
         assert!((p("fold") + p("call") + p("raise") - 1.0).abs() < 1e-9, "{line}");
         assert_eq!(p("check"), 0.0, "no check facing a bet");
-        assert_eq!(bot.tracking_counts().decisions, 3, "limp, flop check, turn");
+        assert_eq!(bot.tracking_counts().decisions, 4, "limp, two checks, river");
         assert_eq!(bot.forced_mismatches(), 0);
 
         // A target that is Slumbot's move is an error, not a silent skip.
-        let wrong = Spot { target: 6, ..spot };
+        let wrong = Spot { target: 9, ..spot };
         assert!(replay_one(&mut bot, &wrong).is_err());
     }
 }

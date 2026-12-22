@@ -247,10 +247,14 @@ fn a_desynced_bot_folds_trash_and_calls_a_monster() {
     }
 }
 
-/// Turn re-solving is wired end-to-end: `decide_resolve` synthesizes the
-/// turn root, runs the K-continuation runout solver, and plays a legal root
-/// action.  Small cap + K keep the deep-stack turn tree fast for a unit test.
-fn resolve_bot(turn: bool, flop: bool, continuations: Vec<f64>) -> Bot {
+/// A preflop war past the blueprint's raise cap: its last abstract action is
+/// all-in while the real stacks play on, so every later spot is desynced and
+/// flop and turn decisions go to the resolver.
+const DESYNCED_PREFLOP: &str = "b250b750b1657b6750c/";
+
+/// A bot that re-solves only desynced spots, with a small cap and few
+/// iterations to keep the turn and flop trees fast for a unit test.
+fn resolve_bot(continuations: Vec<f64>) -> Bot {
     let game = BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(3);
     let policy = CompactPolicy::from_entries(vec![]);
     Bot::new(
@@ -258,15 +262,10 @@ fn resolve_bot(turn: bool, flop: bool, continuations: Vec<f64>) -> Bot {
         policy,
         BotConfig {
             resolve_river: false,
-            resolve_turn: turn,
-            resolve_flop: flop,
             river_iters: 0,
             turn_iters: 40,
             river_cap: 1,
             continuations,
-            // These tests pin the K-continuation leaf path; the full-river
-            // path has its own test below.
-            turn_full_river: false,
             // Exact runout sweeps: these tests pin leaf wiring and legality,
             // so they should not also depend on the sampling schedule.
             runout_sample: 0,
@@ -289,59 +288,28 @@ fn resolve_bot(turn: bool, flop: bool, continuations: Vec<f64>) -> Bot {
     )
 }
 
+/// Turn re-solving is wired end-to-end: `decide_resolve` synthesizes the
+/// turn root, runs the K-continuation runout solver, and plays a legal root
+/// action.
 #[test]
-fn turn_full_river_resolve_returns_a_root_action() {
-    // The default turn mode: river dealt as chance, real river betting
-    // solved below.  Same scenario as the K-continuation test.
-    let mut b = resolve_bot(true, false, vec![0.0]);
-    b.cfg.turn_full_river = true;
-    let hole = [parse_card("Ac").unwrap(), parse_card("Kd").unwrap()];
-    let mut hs = b.start_hand(0, hole);
-    let action = "b200c/kk/";
-    let board = cards(&["Qs", "4s", "3h", "Th"]);
-    let incr = b.act(&mut hs, action, &board).expect("turn decision");
-    assert!(
-        incr == "k" || incr.starts_with('b'),
-        "unopened turn allows check or bet, got {incr:?}"
-    );
-    assert!(parse_action(&format!("{action}{incr}")).is_ok());
-}
-
-#[test]
-fn turn_resolve_returns_a_root_action() {
+fn a_desynced_turn_spot_is_resolved_to_a_root_action() {
     // K=2 exercises the continuation-chooser path through the bot as well.
-    let mut b = resolve_bot(true, false, vec![0.0, 1.0]);
+    let mut b = resolve_bot(vec![0.0, 1.0]);
     let hole = [parse_card("Ac").unwrap(), parse_card("Kd").unwrap()];
     let mut hs = b.start_hand(0, hole); // BB, first to act postflop
-    // Preflop SB open + call; flop checks through; turn is on us, unopened.
-    let action = "b200c/kk/";
+    // The flop checks through; the turn is on us, unopened.
+    let action = format!("{DESYNCED_PREFLOP}kk/");
     let board = cards(&["Qs", "4s", "3h", "Th"]);
-    let incr = b.act(&mut hs, action, &board).expect("turn decision");
+    let incr = b.act(&mut hs, &action, &board).expect("turn decision");
+    assert_eq!(b.last_trace().unwrap().path, DecisionPath::Resolve);
     assert!(
         incr == "k" || incr.starts_with('b'),
         "unopened turn allows check or bet, got {incr:?}"
     );
     if let Some(n) = incr.strip_prefix('b') {
         let to: u32 = n.parse().unwrap();
-        assert!((BIG_BLIND..=19_800).contains(&to), "legal turn bet size, got {to}");
+        assert!((BIG_BLIND..=13_250).contains(&to), "legal turn bet size, got {to}");
     }
-    assert!(parse_action(&format!("{action}{incr}")).is_ok());
-}
-
-#[test]
-#[ignore = "flop resolve enumerates C(45,2)=990 runouts per leaf — seconds-slow; \
-            the wiring is exercised fast by turn_resolve_returns_a_root_action"]
-fn flop_resolve_returns_a_root_action() {
-    let mut b = resolve_bot(false, true, vec![0.0, 1.0]);
-    let hole = [parse_card("Ac").unwrap(), parse_card("Kd").unwrap()];
-    let mut hs = b.start_hand(0, hole); // BB, first to act postflop
-    let action = "b200c/"; // preflop done; flop is on us, unopened
-    let board = cards(&["Qs", "4s", "3h"]);
-    let incr = b.act(&mut hs, action, &board).expect("flop decision");
-    assert!(
-        incr == "k" || incr.starts_with('b'),
-        "unopened flop allows check or bet, got {incr:?}"
-    );
     assert!(parse_action(&format!("{action}{incr}")).is_ok());
 }
 
@@ -390,15 +358,15 @@ fn resolved_decision_updates_our_range_from_the_resolve() {
     assert!(hs.action_luck_chips().is_finite(), "a resolved decision records an action-luck term");
 }
 
-/// A desynced postflop spot is re-solved even when that street's re-solving
-/// is off: the abstraction has no node there, so the blueprint cannot play
+/// A desynced flop spot is re-solved, though the flop otherwise plays the
+/// blueprint: the abstraction has no node there, so the blueprint cannot play
 /// it and the pot-odds fallback never raises.  The carry the resolve leaves
 /// behind is the observable that the resolver, not the fallback, decided.
 #[test]
-fn a_desynced_flop_spot_is_resolved_even_with_flop_resolving_off() {
-    let action = "b250b750b1657b6750c/b13250";
+fn a_desynced_flop_spot_is_resolved() {
+    let action = &format!("{DESYNCED_PREFLOP}b13250");
     let board = cards(&["2c", "7h", "9s"]);
-    let mut b = resolve_bot(false, false, vec![0.0]);
+    let mut b = resolve_bot(vec![0.0]);
     b.cfg.turn_iters = 20;
     b.cfg.runout_sample = 8;
     let h = [parse_card("Ac").unwrap(), parse_card("Ad").unwrap()];
@@ -413,7 +381,7 @@ fn a_desynced_flop_spot_is_resolved_even_with_flop_resolving_off() {
     assert!(t.unmapped_events >= 1, "skipped events must be counted, got {t}");
 
     // The blueprint-only ablation keeps the fallback.
-    let mut b = resolve_bot(false, false, vec![0.0]);
+    let mut b = resolve_bot(vec![0.0]);
     b.cfg.resolve_desynced = false;
     let mut hs = b.start_hand(1, h);
     b.act(&mut hs, action, &board).expect("bot acts");
@@ -427,12 +395,12 @@ fn a_desynced_flop_spot_is_resolved_even_with_flop_resolving_off() {
 /// resolve then bootstraps a fresh carry.
 #[test]
 fn the_carry_is_dropped_at_a_street_change() {
-    let mut b = resolve_bot(true, false, vec![0.0]);
+    let mut b = resolve_bot(vec![0.0]);
     b.cfg.resolve_river = true;
     b.cfg.river_iters = 60;
     let hole = [parse_card("Ac").unwrap(), parse_card("Kd").unwrap()];
     let mut hs = b.start_hand(0, hole); // BB, first to act postflop
-    let turn = "b200c/kk/";
+    let turn = &format!("{DESYNCED_PREFLOP}kk/");
     let incr = b.act(&mut hs, turn, &cards(&["Qs", "4s", "3h", "Th"])).expect("turn decision");
     assert!(hs.carried_cfvs.is_some(), "the opponent acts next on the turn: carry kept");
 
@@ -482,7 +450,7 @@ fn opp_range_floor_limits_how_far_a_postflop_action_narrows_the_range() {
     let hole = [parse_card("Ac").unwrap(), parse_card("Kd").unwrap()];
     let deuce = parse_card("2c").unwrap();
     let game = || BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(3);
-    let cfg = |floor| BotConfig { opp_range_floor: floor, resolve_flop: false, search: false, ..Default::default() };
+    let cfg = |floor| BotConfig { opp_range_floor: floor, search: false, ..Default::default() };
 
     // Keys at the big blind's flop decision, for every live hand with the 2♣.
     let mut probe = Bot::new(game(), CompactPolicy::from_entries(vec![]), cfg(0.0));
@@ -596,9 +564,9 @@ fn the_reply_to_a_searched_bet_is_read_with_the_searchs_strategy() {
 /// takes the usual desynced path instead.
 #[test]
 fn a_desynced_spot_is_not_searched() {
-    let action = "b250b750b1657b6750c/b13250";
+    let action = &format!("{DESYNCED_PREFLOP}b13250");
     let board = cards(&["2c", "7h", "9s"]);
-    let mut b = resolve_bot(false, false, vec![0.0]);
+    let mut b = resolve_bot(vec![0.0]);
     b.cfg.search = true;
     b.cfg.runout_sample = 8;
     let h = [parse_card("Ac").unwrap(), parse_card("Ad").unwrap()];

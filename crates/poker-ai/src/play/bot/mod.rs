@@ -6,21 +6,16 @@
 //! * **Preflop** — play directly from the trained blueprint: translate the real
 //!   hand into the abstract game ([`AbstractHand`]), look up the average
 //!   strategy at the info key, purify + sample.
-//! * **Flop / turn / river** — full-range re-solve of the *actual* public state
-//!   with the vectorized public-tree CFR: the resolve root carries the real pot
-//!   and stacks (off-tree bets included, so translation distortion vanishes
-//!   exactly where the money is deepest), our range and the opponent's range are
-//!   carried Bayes updates of the blueprint (`P(observed abstract action | hand)`
-//!   at every prior decision), and the resolved root distribution is played
-//!   directly in real chips.  A **river** resolve is exact to showdown; a
-//!   **turn** resolve cuts at the river reveal and a **flop** resolve at the
-//!   turn reveal, with the opponent choosing among K continuations at the leaf,
-//!   so the resolve is robust to post-leaf betting a plain check-down ignores.
-//!   By default only the **river** re-solves (exact to showdown, no leaf
-//!   model); the flop and turn play the blueprint — their leaf-cut re-solves
-//!   over-fold, measured in `BotConfig::resolve_turn` and `resolve_flop`;
-//!   `runout_sample` is what makes the turn and flop affordable, and
-//!   `turn_full_river` is an offline reference mode at 798 s/decision.
+//! * **Flop / turn** — the blueprint too, or the depth-limited search
+//!   (`BotConfig::search`).
+//! * **River**, and any postflop spot the abstraction has lost track of —
+//!   full-range re-solve of the *actual* public state with the vectorized
+//!   public-tree CFR: the resolve root carries the real pot and stacks
+//!   (off-tree bets included, so translation distortion vanishes exactly where
+//!   the money is deepest), and the resolved root distribution is played
+//!   directly in real chips.  A **river** resolve is exact to showdown; a turn
+//!   or flop one cuts at the next card, with the opponent choosing among K
+//!   continuations at the leaf (`BotConfig::continuations`).
 //! * **Continual re-solving** (DeepStack-style, on by default) — every resolve
 //!   extracts the opponent's per-hand counterfactual values under the emitted
 //!   strategy; the next resolve in the same hand is constrained by the CFV
@@ -54,79 +49,27 @@ pub struct BotConfig {
     /// A complete board has no runout, so [`Self::runout_sample`] does not
     /// apply here — the river is always exact to showdown.
     pub resolve_river: bool,
-    /// Re-solve turn decisions.  **Off by default** — the blueprint plays the
-    /// turn.
-    ///
-    /// Measured by replaying the 792 logged spots where Slumbot leads the turn
-    /// into our small blind (`scripts/replay_turn_folds.sh`, 2026-10): with
-    /// the K-continuation leaf the resolve folds 81% there (top pair or better
-    /// 13%), against Slumbot's 43% in the same spot; the blueprint folds 40%
-    /// (top pair or better 2%).  The leaf lets the opponent pick the river pot
-    /// size per hand — large when ahead, small when behind — which prices
-    /// every marginal call as a loser.  A plain check-down leaf errs the other
-    /// way (20%, calling with nothing 61%), and flooring the opponent's range
-    /// updates only reached 64%.  Turn on with `--resolve-turn` once the leaf
-    /// model is fixed.
-    ///
-    /// 1.9 s per decision. A turn board has only 48 completions, so at the
-    /// default [`Self::runout_sample`] of 64 the turn sweep clamps to exact —
-    /// sampling buys nothing here and is not used.
-    ///
-    /// **[`Self::turn_full_river`] must stay off.** It replaces the depth cut
-    /// with the real river betting and costs 798 s per decision.
-    pub resolve_turn: bool,
-    /// Re-solve flop decisions.  **Off by default** — the blueprint plays the
-    /// flop, as it does the turn.
-    ///
-    /// Two 10k-hand Slumbot logs with this on show where the money went:
-    /// facing a flop bet the small blind folded 66% (Slumbot 33-37% in the
-    /// same seat) and the big blind 56-57% (Slumbot 46-49%), together about
-    /// -20 bb/100 — the whole loss.  It is the same continuation leaf that
-    /// made the turn re-solve fold 81% to leads (see `resolve_turn`), and the
-    /// match history agrees: blueprint flop with river re-solving scored
-    /// +7.9 ± 26 (July) and -5.9 ± 33 (August); re-solving the flop, -23.7
-    /// and -19.6.  `--resolve-flop` turns it back on.
-    ///
-    /// 2.1 s per decision — down from **24.6 s** before [`Self::runout_sample`]
-    /// existed. Each depth-cut leaf enumerates C(49,2)=1176 turn+river
-    /// completions against 48 on the turn, so the flop is the one street whose
-    /// cost is set almost entirely by the runout sweep rather than by the tree:
-    /// identical 735-node trees, 12× the per-iteration cost.
-    pub resolve_flop: bool,
     /// CFR⁺ iterations per river resolve.
     pub river_iters: u64,
-    /// CFR⁺ iterations per turn/flop resolve — kept lower than `river_iters`
-    /// because runout leaves make each iteration far costlier.
+    /// CFR⁺ iterations per turn/flop resolve ([`Self::resolve_desynced`]) —
+    /// kept lower than `river_iters` because runout leaves make each iteration
+    /// far costlier.
     pub turn_iters: u64,
     /// Raise cap inside a resolve (bounds the public tree; used at every street).
     pub river_cap: u32,
-    /// Rest-of-hand pot scales for the turn/flop depth-limit continuation choice
+    /// Rest-of-hand pot scales for the turn/flop depth-limit continuation choice:
     /// the opponent picks among these at each runout leaf, so the
     /// resolve is robust to the post-leaf betting a plain check-down ignores.
     /// `scales[0]` should be `0.0`; `[0.0]` is a single check-down (no chooser).
+    ///
+    /// This leaf over-folds, which is why turn and flop re-solving is kept to
+    /// [`Self::resolve_desynced`].  On the 792 logged spots where Slumbot leads
+    /// the turn into our small blind it folds 81% (Slumbot 43%, the blueprint
+    /// 40%): the opponent picks the river pot per hand — large when ahead,
+    /// small when behind — which prices every marginal call as a loser.  A
+    /// plain check-down errs the other way (20%).  Re-solving every flop with
+    /// it folded 66% of small-blind decisions facing a bet (Slumbot 33-37%).
     pub continuations: Vec<f64>,
-    /// Turn resolves deal the river as an explicit chance node and solve the
-    /// **real river betting** — exact to showdown, no leaf model at all
-    /// (default).  Off = cut at the reveal with the K-continuation check-down
-    /// leaf (`continuations`); flop resolves always use the continuation cut
-    /// either way.
-    ///
-    /// The cost difference is not a tuning knob, it is a change of regime.
-    /// Measured at `river_cap = 3` (`bench_resolve_cost`, 16 threads):
-    ///
-    /// ```text
-    ///   full-river          1 356 939 nodes   1580.7 ms/iter   798 s/decision
-    ///   continuation cut          735 nodes      3.9 ms/iter     1.9 s/decision
-    ///   full-river, cap 1      11 115 nodes     16.3 ms/iter     8.2 s/decision
-    /// ```
-    ///
-    /// That is 439×, not the "~48×" this comment claimed before anyone
-    /// measured it.  It used to be the default, which made turning
-    /// [`Self::resolve_turn`] on a 13-minute decision; it is now **off**, and
-    /// exists as an offline reference for checking what the continuation cut
-    /// costs in strategy.  Sampling does not rescue it — its cost is the
-    /// 1.36 M-node tree, not the runout — and neither does `river_cap = 1`.
-    pub turn_full_river: bool,
     /// Runout completions evaluated per iteration at each depth-cut leaf
     /// (`0` = exact).  The lever that makes turn and flop re-solving affordable
     /// at all: a flop leaf has 1176 completions and a turn leaf 48, and the
@@ -165,10 +108,11 @@ pub struct BotConfig {
     /// unconstrained bootstrap.
     pub continual: bool,
     /// Re-solve any postflop decision the abstract mirror has lost track of,
-    /// even on a street whose re-solving is off.  Such a spot has no blueprint
-    /// node, and the alternative is the desynced fallback's pot odds against
-    /// a frozen range, which never raises.  Off only for the blueprint-only
-    /// ablation (`--no-resolve`), which must not re-solve anything.
+    /// on the flop and turn too, which are otherwise not re-solved.  Such a
+    /// spot has no blueprint node, and the alternative is the desynced
+    /// fallback's pot odds against a frozen range, which never raises.  Off
+    /// only for the blueprint-only ablation (`--no-resolve`), which must not
+    /// re-solve anything.
     pub resolve_desynced: bool,
     /// Root river re-solves at the opponent's last decision instead of ours
     /// ([`VectorCfr::after_opponent`](crate::resolving::vector_cfr::VectorCfr::after_opponent)),
@@ -244,13 +188,10 @@ impl Default for BotConfig {
     fn default() -> Self {
         Self {
             resolve_river: true,
-            resolve_turn: false,
-            resolve_flop: false,
             river_iters: 1_500,
             turn_iters: 500,
             river_cap: 3,
             continuations: vec![0.0, 0.75, 1.5, 3.0],
-            turn_full_river: false,
             runout_sample: 64,
             continual: true,
             resolve_desynced: true,
@@ -588,33 +529,26 @@ impl Bot {
         if desynced {
             self.tracking.desynced_decisions += 1;
         }
-        let resolve_desynced =
-            desynced && self.cfg.resolve_desynced && parsed.street > 0 && board_matches(parsed.street, board);
+        // `board_matches` guards the resolve root, which assumes the board has
+        // the street's number of cards.
+        let resolve = board_matches(parsed.street, board)
+            && match parsed.street {
+                0 => false, // preflop is always blueprint
+                3 if self.cfg.resolve_river => true,
+                _ => desynced && self.cfg.resolve_desynced,
+            };
         // The vectorized search covers the turn; the flop only with
         // `search_flop` (an exact flop search affords a handful of iterations).
         let search_street = parsed.street == 2 || (parsed.street == 1 && self.cfg.search_flop);
         let search = self.cfg.search && !desynced && search_street && board_matches(parsed.street, board);
         let mv = if search {
             self.decide_search(hs, &parsed, board)
-        } else if self.should_resolve(parsed.street, board) || resolve_desynced {
+        } else if resolve {
             self.decide_resolve(hs, action_str, &parsed, board)
         } else {
             self.decide_blueprint(hs, &parsed, board)
         };
         Ok(mv.to_incr())
-    }
-
-    /// Whether to re-solve this street, given the enabled flags and a board with
-    /// the right number of revealed cards for the street (a defensive guard —
-    /// the resolve root synthesis assumes the board matches the street).
-    fn should_resolve(&self, street: u8, board: &[u8]) -> bool {
-        let enabled = match street {
-            3 => self.cfg.resolve_river,
-            2 => self.cfg.resolve_turn,
-            1 => self.cfg.resolve_flop,
-            _ => false, // preflop is always blueprint
-        };
-        enabled && board_matches(street, board)
     }
 
     /// Bring the abstract state, board, and ranges up to date with the

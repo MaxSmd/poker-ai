@@ -225,32 +225,27 @@ Architecture (`crates/poker-ai/src/play/`):
   and our abstract raises translate back at the same pot fraction.
 - **Bayes range tracking** — both players' ranges are updated at every
   decision with the blueprint's action likelihoods per hand, plus card removal.
-- **Postflop re-solving** — every flop, turn and river decision is re-solved
-  from the *actual* public state (real pot/stacks, so translation error
-  vanishes where the money is deepest) with the vectorized full-range
-  public-tree CFR⁺ solver (`resolving/vector_cfr/`). Measured at 16 threads:
-  **1.9 s** per river decision, 1.9 s per turn, 2.1 s per flop.
-
-  Turn and flop leaves cut at the undealt street, where each leaf averages 48
-  (turn) or 1176 (flop) board completions *per iteration* — the flop cost 24.6 s
-  a decision before `--runout-sample` let it estimate that sweep from a rotating
-  sample instead of enumerating it. `--no-resolve` plays the blueprint
-  throughout. By default only the river re-solves; the flop and turn play the
-  blueprint, because their leaf-cut re-solves over-fold — 66% of small-blind
-  flop decisions facing a bet were folds (Slumbot: 33-37%), and 81% on turn
-  leads (`--resolve-flop` / `--resolve-turn` turn them back on; see
-  `BotConfig::resolve_flop`). `--search` plays flop and turn by a
-  range-vectorized depth-limited search with blueprint continuations at the
-  leaves instead (`resolving/vector_search/`; 6 s per flop and 2 s per turn
-  decision). It is **safe** by default: a re-solving gadget holds the
-  opponent's range to what it gets against the blueprint.
+- **River re-solving** — every river decision is re-solved from the *actual*
+  public state (real pot/stacks, so translation error vanishes where the money
+  is deepest) with the vectorized full-range public-tree CFR⁺ solver
+  (`resolving/vector_cfr/`). So is any flop or turn spot the abstraction has
+  lost track of (a raise past the blueprint's cap). Measured at 16 threads:
+  **1.9 s** per river or turn decision, 2.1 s per flop.
+- **Flop and turn** play the blueprint, or with `--search` a range-vectorized
+  depth-limited search with blueprint continuations at the leaves
+  (`resolving/vector_search/`; 6 s per flop and 2 s per turn decision). It is
+  **safe** by default: a re-solving gadget holds the opponent's range to what
+  it gets against the blueprint. They are not re-solved like the river,
+  because a re-solve cut at the next card over-folds (81% on turn leads,
+  Slumbot 43%; see `BotConfig::continuations`). `--no-resolve` plays the
+  blueprint throughout.
 - The runner prints a running **bb/100 ± 95% CI**, emits `@wandb` metric lines
   (wrap with `scripts/train_wandb.py` to chart a long match), persists the
   session token, and logs every hand to `data/slumbot_results.csv`.
 
 Flags: `--iters=N` (resolve iterations), `--river-cap=N`, `--purify=X`
 (drop sub-X action probabilities), `--seed=N`, `--no-resolve`,
-`--resolve-turn`, `--resolve-flop`, `--search` (`--search-ms=N`,
+`--search` (`--search-ms=N`,
 `--search-flop-ms=N`, `--no-search-flop`, `--search-unsafe`), `--runout-sample=N` (completions per
 iteration at a depth-cut leaf; `0` = exact),
 `--token=`/`--username=`/`--password=` — see the header of `src/bin/play/main.rs`.
@@ -259,7 +254,7 @@ The rest of the resolving stack (`crates/poker-ai/src/validation/resolving/`,
 the explicit-deal oracle the vectorized solver is gated against) — CFV-gadget
 continual re-solving, blueprint warm-starting, multi-valued leaf continuations,
 full-river turn resolves — is implemented and tested. Full-river turn resolving
-(`--turn-full-river`) stays an offline reference: it solves the real river
+(`ResolveConfig::full_river`) is an offline reference: it solves the real river
 betting rather than cutting at the reveal, which is exact and costs 798 s per
 decision.
 

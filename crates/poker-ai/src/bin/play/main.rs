@@ -30,19 +30,12 @@
 //!                      --cap=P,F,T,R for a per-street-capped blueprint
 //!   --no-resolve       blueprint-only (skip the vectorized re-solve entirely,
 //!                      including for spots the abstraction lost track of)
-//!   --resolve-turn     re-solve the turn (OFF by default: its leaf model
-//!                      over-folds — see BotConfig::resolve_turn)
-//!   --no-resolve-turn  blueprint on the turn (the default; still accepted)
-//!   --resolve-flop     re-solve the flop (OFF by default: its leaf model
-//!                      over-folds — see BotConfig::resolve_flop)
-//!   --no-resolve-flop  blueprint on the flop (the default; still accepted)
 //!   --runout-sample=N  board completions evaluated per iteration at a
 //!                      depth-cut leaf, 0 = exact (default 64).  What makes
-//!                      turn/flop re-solving affordable: a flop leaf has 1176
-//!                      completions, and exact cost 24.6 s/decision
-//!   --turn-full-river  turn resolves solve the real river betting instead of
-//!                      cutting at the reveal.  Exact, and 798 s/decision —
-//!                      an offline reference, not a playable mode
+//!                      a turn/flop re-solve affordable: a flop leaf has 1176
+//!                      completions, and exact cost 24.6 s/decision.  Turn and
+//!                      flop re-solve only where the abstraction lost track
+//!                      (BotConfig::resolve_desynced)
 //!   --no-continual     solve every decision unconstrained: no CFV gadget and
 //!                      no values carried between a hand's resolves
 //!   --river-trusting   the river re-solve as it was before 2026-12-22: rooted
@@ -113,8 +106,7 @@ const ABSTRACT_SB: u32 = 1;
 /// The flags that configure the playing agent ([`build_bot`]) — shared by
 /// `slumbot` and `lbr`, which each add their own.
 const BOT_FLAGS: &[&str] = &[
-    "data", "policy", "stack-bb", "cap", "no-resolve", "resolve-turn", "no-resolve-turn", "resolve-flop", "no-resolve-flop",
-    "turn-full-river", "runout-sample", "no-continual", "iters", "turn-iters", "river-cap",
+    "data", "policy", "stack-bb", "cap", "no-resolve", "runout-sample", "no-continual", "iters", "turn-iters", "river-cap",
     "continuations", "purify", "opp-range-floor", "search", "no-search", "search-k", "search-bias",
     "search-debug", "search-ms", "search-flop-ms", "search-unsafe", "no-search-flop", "seed",
     "river-trusting", "no-river-gadget",
@@ -124,8 +116,7 @@ const BOT_FLAGS: &[&str] = &[
 /// (`a == "--name"`): a new switch goes in both lists, which the
 /// `switches_are_bot_flags` test and `validate`'s check keep honest.
 const SWITCHES: &[&str] = &[
-    "no-resolve", "resolve-turn", "no-resolve-turn", "resolve-flop", "no-resolve-flop", "turn-full-river", "no-continual",
-    "search", "no-search", "search-debug", "search-unsafe", "no-search-flop",
+    "no-resolve", "no-continual", "search", "no-search", "search-debug", "search-unsafe", "no-search-flop",
     "river-trusting", "no-river-gadget",
 ];
 
@@ -319,17 +310,10 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
     let no_resolve = args.iter().any(|a| a == "--no-resolve");
     let cfg = BotConfig {
         resolve_river: !no_resolve,
-        resolve_turn: !no_resolve
-            && args.iter().any(|a| a == "--resolve-turn")
-            && !args.iter().any(|a| a == "--no-resolve-turn"),
-        resolve_flop: !no_resolve
-            && args.iter().any(|a| a == "--resolve-flop")
-            && !args.iter().any(|a| a == "--no-resolve-flop"),
         river_iters: flag(args, "iters").unwrap_or(1_500),
         turn_iters: flag(args, "turn-iters").unwrap_or(500),
         river_cap: flag(args, "river-cap").unwrap_or(3),
         continuations,
-        turn_full_river: args.iter().any(|a| a == "--turn-full-river"),
         runout_sample: flag(args, "runout-sample").unwrap_or(64),
         continual: !args.iter().any(|a| a == "--no-continual"),
         resolve_desynced: !no_resolve,
@@ -359,10 +343,9 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
         }
     };
     println!(
-        "  resolve — river: {}, turn: {}, flop: {}",
+        "  resolve — river: {}, flop/turn spots off the abstraction: {}",
         resolve_state(cfg.resolve_river, cfg.river_iters),
-        resolve_state(cfg.resolve_turn, cfg.turn_iters),
-        resolve_state(cfg.resolve_flop, cfg.turn_iters),
+        resolve_state(cfg.resolve_desynced, cfg.turn_iters),
     );
     if cfg.search {
         println!(
@@ -376,9 +359,6 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
             cfg.search_continuations,
             cfg.search_bias
         );
-    }
-    if cfg.resolve_turn || cfg.resolve_flop {
-        println!("  continuations (K={}): {:?}", cfg.continuations.len(), cfg.continuations);
     }
     Bot::new(game, policy, cfg)
 }

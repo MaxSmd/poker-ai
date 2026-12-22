@@ -1,9 +1,10 @@
 //! Where the agent actually chooses a move.
 //!
-//! Three regimes, dispatched by `should_resolve` and the tracker's sync state:
-//! the **blueprint** lookup (preflop/flop/turn by default), a full-range
-//! **vectorized re-solve** of the real state (river by default, optionally
-//! turn/flop), and the **desynced** fallback for spots the abstraction has no
+//! Dispatched by `Bot::act` on the street and the tracker's sync state: the
+//! **blueprint** lookup (preflop/flop/turn), the depth-limited **search**
+//! (flop/turn, `--search`), a full-range **vectorized re-solve** of the real
+//! state (river, and any postflop spot the abstraction lost track of), and
+//! the **desynced** fallback for what is left of the spots it has no
 //! node for (an opponent raise past the cap), where hand-vs-range equity
 //! against the frozen range is the only well-defined signal left.
 
@@ -206,7 +207,7 @@ impl Bot {
 
     /// Postflop decision by full-range vectorized re-solve of the real state —
     /// exact to showdown on the river, cut at the undealt street on turn/flop
-    /// (runout leaves with K continuations).  Dispatched by [`Self::should_resolve`].
+    /// (runout leaves with K continuations).
     pub(super) fn decide_resolve(&mut self, hs: &mut HandState, action_str: &str, parsed: &Parsed, board: &[u8]) -> RealMove {
         let here = self.resolve_root(hs, parsed, board, hs.my_seat);
         let mut solver = self.solve(hs, &here, action_str, board);
@@ -331,16 +332,12 @@ impl Bot {
     /// The resolve's tree shape and iteration budget for a board of
     /// `board_len` cards.
     ///
-    /// River: exact showdown terminals.  Turn (full-river mode): the river is
-    /// dealt as a chance node and the real river betting solved below — exact
-    /// to showdown, no leaf model.  Otherwise turn/flop cut at the undealt
+    /// River: exact showdown terminals.  Turn and flop cut at the undealt
     /// street with the K-continuation check-down leaf.
     fn resolve_config(&self, board_len: usize) -> (ResolveConfig, u64) {
         let capped = ResolveConfig::capped(self.cfg.river_cap);
         if board_len == 5 {
             (ResolveConfig { observed_floor: RIVER_FLOOR, follow_floor: FOLLOW_FLOOR, ..capped }, self.cfg.river_iters)
-        } else if board_len == 4 && self.cfg.turn_full_river {
-            (ResolveConfig { full_river: true, ..capped }, self.cfg.turn_iters)
         } else {
             // Turn and flop cut at the undealt street, so every leaf pays for a
             // runout sweep once per iteration — 48 completions on the turn and

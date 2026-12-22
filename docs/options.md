@@ -148,10 +148,8 @@ resets the magnitude.
 |---|---|---|---|
 | River re-solve (**default**) | Every river decision | Full-range vectorized CFR⁺ from the *real* public state — real pot/stacks, so bet-translation error vanishes on the deepest street; ~1–2 s/decision | — |
 | Safe river solve (**default**; `--river-trusting` for the old one, `--no-river-gadget`) | The river re-solve above | Rooted at the *opponent's* last decision with its actual bet in the menu, so the solve works out which hands bet; the opponent is held to its blueprint values (min. 20% of its range always plays on). Trusting the blueprint instead raised 47% into a half-pot bet and gave a best response 1.21 bb of a 4 bb pot; this 19% and 0.05 bb **[measured on one river with a solved one-raise blueprint; not yet on the trained blueprint or against Slumbot — `scripts/river_check.sh`]** | The tree also covers the opponent's other actions, so a solve costs more (`play river` prints s/solve) |
-| `--resolve-turn` (**off by default**) | Turn decisions | Re-solves the turn with the K-continuation leaf. Off because it over-folds: on 792 replayed Slumbot turn leads it folds 81% (Slumbot 43%, blueprint 40%) — the leaf lets the opponent choose the river pot size per hand | `--turn-full-river` solves the real river betting instead (exact; 798 s/decision, offline only) |
+| Re-solve off the abstraction (**default**) | Flop and turn spots the blueprint has no node for (a raise past its cap) | Re-solves the real state, cut at the next card with the K-continuation leaf; the alternative is pot odds against a frozen range, which never raises | Not used for ordinary flop and turn spots, because the leaf over-folds: on 792 replayed Slumbot turn leads it folds 81% (Slumbot 43%, blueprint 40%) — it lets the opponent choose the river pot size per hand |
 | `--search` (off by default) | Flop and turn decisions where the abstraction is in sync | Depth-limited search in the blueprint's own game, vectorized over both whole ranges (Linear CFR, warm-started at the blueprint); at each leaf both players pick one of four blueprint continuations (unbiased / fold- / call- / raise-biased), valued exactly on a sampled runout (Modicum, Pluribus). Safe by default: a gadget lets each opponent hand take its blueprint value instead. **[measured vs Slumbot: safe −6.8 ± 22.0 over 20k hands; blueprint alone −19.6 ± 27 over 10k; `--search-unsafe` −32.2 ± 21.2 and −33.6 ± 24.1]** | 6 s per flop, 2 s per turn decision (`--search-flop-ms`, `--search-ms`); quality bounded by the blueprint it continues with |
-| `--turn-checkdown` | Speed A/Bs | Turn resolves fall back to the K-continuation check-down cut | Reintroduces the leaf model the full-river mode removes |
-| `--resolve-flop` | Flop decisions (experimental) | K-continuation cut at the undealt turn | Slowest; leaf model on the turn boundary |
 | Continual re-solving (**default**) | Multiple resolves per hand | Carries the opponent's CFVs **at the child our action reached** and gadget-constrains the next resolve **within the street** (opponent actions leave the carry as a safe upper bound); dropped at each board reveal, where it would average over the new card; our own range is updated with the resolve's played (purified) strategy, never the blueprint's. Before 2026-09 the bot carried root CFVs across streets and used blueprint likelihoods | `--no-continual` for independent per-decision resolves |
 | `--no-resolve` (blueprint throughout) | Debugging; latency-sensitive runs | Instant decisions, pure blueprint quality | Off-tree river bets only handled by translation, not by solving |
 | Pseudo-harmonic bet mapping (always on) | Opponent uses off-tree sizes | Randomized, boundary-indifferent mapping — much harder to exploit than nearest-size | Bets are never mapped to passive actions (desync-safe), so a min-bet reads as the smallest abstract size |
@@ -192,9 +190,9 @@ memory_estimate [flop turn river]          exact footprint matrix (2p + 6-max)
       POKER_AI_ESTIMATE_STATES=N           betting-tree memo cap
       POKER_AI_ESTIMATE_CAPS="2;3;3,2,2,1" cap rows (per-street specs allowed)
 play slumbot [hands]                       live match vs slumbot.com (raw + luck-adjusted bb/100 ± CI)
-      --cap=N|P,F,T,R --no-resolve --resolve-turn --resolve-flop
+      --cap=N|P,F,T,R --no-resolve
       --search --search-ms=N --search-flop-ms=N --no-search-flop --search-unsafe --search-k=K --search-bias=X
-      --turn-full-river --runout-sample=N --no-continual
+      --runout-sample=N --no-continual
       --iters=N --turn-iters=N --river-cap=N --continuations=L --purify=X --seed=N
       --log-hands=PATH --token=T | --username=U --password=P
 play expl                                  abstract-game exploitability (vectorized BR)
