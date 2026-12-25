@@ -1,12 +1,9 @@
 //! Where the agent actually chooses a move.
 //!
-//! Dispatched by `Bot::act` on the street and the tracker's sync state: the
-//! **blueprint** lookup (preflop/flop/turn), the depth-limited **search**
-//! (flop/turn, `--search`), a full-range **vectorized re-solve** of the real
-//! state (river, and any postflop spot the abstraction lost track of), and
-//! the **desynced** fallback for what is left of the spots it has no
-//! node for (an opponent raise past the cap), where hand-vs-range equity
-//! against the frozen range is the only well-defined signal left.
+//! Dispatched by `Bot::act`: the **blueprint** lookup (preflop/flop/turn), the
+//! depth-limited **search** (flop/turn, `--search`), a **re-solve** of the real
+//! state (river, and postflop spots the abstraction lost track of), and the
+//! **desynced** fallback for the rest.
 
 use poker_core::action::Action;
 use poker_core::state::{GameState, MAX_PLAYERS, NO_CARD};
@@ -43,8 +40,9 @@ impl Bot {
     pub(super) fn decide_blueprint(&mut self, hs: &mut HandState, parsed: &Parsed, board: &[u8]) -> RealMove {
         let facing = parsed.last_bet_size > 0;
         if !hs.hand.expects(&self.game, hs.my_seat, parsed.street) {
-            // No abstract node for this spot: the opponent raised past the
-            // blueprint's cap.  (Counted in `act`, which sees every decision.)
+            // No abstract node for this spot: the abstract hand is over while
+            // the real one plays on.  (Counted in `act`, which sees every
+            // decision.)
             hs.pending_self = Some(None);
             return self.decide_desynced(hs, parsed, board);
         }
@@ -164,18 +162,10 @@ impl Bot {
         moves[idx]
     }
 
-    /// Decision when the abstract game has no node for this spot.
-    ///
-    /// This happens when the opponent raises past the blueprint's cap: the
-    /// abstraction offers no aggressive action, the event cannot be mapped, and
-    /// the tracker stops advancing for the rest of the hand.  The blueprint is
-    /// unusable here, so fall back on the one thing that is still well defined
-    /// — our hand's equity against the opponent's belief range, weighed against
-    /// the price we are being laid.
-    ///
-    /// The range is frozen at the last node we could translate, which is stale
-    /// but blueprint-consistent up to that point; the alternative is no
-    /// information at all.  We never raise from a desynced state.
+    /// Decision when the abstract game has no node for this spot (see
+    /// [`TrackingCounts`](super::TrackingCounts)): our hand's equity against the
+    /// opponent's belief range, weighed against the price we are being laid.  The
+    /// range is frozen at the last node we could translate.  Never raises.
     fn decide_desynced(&mut self, hs: &mut HandState, parsed: &Parsed, board: &[u8]) -> RealMove {
         let me = hs.my_pos as usize;
         let stack = STACK_SIZE - parsed.total_committed[me];
@@ -409,9 +399,9 @@ impl Bot {
     }
 
     /// Synthesize the real postflop public state (Slumbot chips) as an engine
-    /// `GameState` at `parsed.street` with `to_act` next — the resolve root.  The board is padded
-    /// with `NO_CARD` past the revealed cards (turn/flop), which the solver
-    /// reads as the depth cut.
+    /// `GameState` at `parsed.street` with `to_act` next — the resolve root.
+    /// The board is padded with `NO_CARD` past the revealed cards (turn/flop),
+    /// which the solver reads as the depth cut.
     pub(super) fn resolve_root(&self, hs: &HandState, parsed: &Parsed, board: &[u8], to_act: usize) -> GameState {
         let mut board5 = [NO_CARD; 5];
         board5[..board.len()].copy_from_slice(board);
@@ -528,9 +518,9 @@ impl Bot {
     }
 
     /// Each of our hands' probability of playing root action `idx` under a
-    /// resolve's strategy, purified as it would be played —
-    /// the Bayes likelihood for our own range after a re-solved decision.
-    /// Hands the resolve never reached get 0: they carry no range mass.
+    /// resolve's strategy, purified as it would be played — the Bayes
+    /// likelihood for our own range after a re-solved decision.  Hands the
+    /// resolve never reached get 0: they carry no range mass.
     fn resolve_likelihood(
         &self,
         resolved: &VectorResolved,

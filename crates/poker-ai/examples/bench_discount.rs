@@ -1,16 +1,13 @@
 //! Which discount schedule should *sampled* training use — and does the
 //! VR-MCCFR baseline earn its memory?
 //!
-//! Both questions are about the blueprint trainer, which runs external-sampling
-//! MCCFR with DCFR `(1.5, 0, 2)` and the baseline.  That schedule is the DCFR
-//! paper's recommendation for **full-traversal** CFR; for Monte-Carlo CFR the
-//! paper evaluates only Linear CFR.  And this solver applies the discount
-//! *lazily* — when an info set is visited, not every iteration — which the
-//! paper does not cover at all.  So neither default had been measured here.
+//! The blueprint trainer's default is DCFR `(1.5, 0, 2)` with the baseline.  The
+//! DCFR paper recommends that schedule for **full-traversal** CFR, and this
+//! solver applies the discount *lazily* (when an info set is visited), which the
+//! paper does not cover.
 //!
-//! The measurement: exact exploitability of the *average* strategy (the
-//! deployed object) at equal iterations, several seeds, on Leduc and on real
-//! hold'em betting over nine curated deals at increasing stack depth.
+//! Measured: exact exploitability of the *average* strategy at equal iterations,
+//! several seeds, on Leduc and on real hold'em betting over nine curated deals.
 //!
 //! ## What it found (2026-11, means over seeds, bb or chips)
 //!
@@ -34,20 +31,14 @@
 //!   DCFR 1.5/0.5/2   .0025  .0014         .0129  .00034
 //! ```
 //!
-//! * No schedule wins everywhere.  The production `1.5/0/2` is never the best
-//!   and never far off it at small budgets; plain vanilla is at least as good
-//!   until the budget is large.
-//! * `β = 0.5` is slower to start and then overtakes hard — 2.6× lower
-//!   exploitability than production at 12 bb and 13× at 20 bb by 1.6M
-//!   iterations.  The crossover moves out as the game grows — by a rough
-//!   count it sits around ten iterations per info set in both — and the
-//!   200 bb blueprint is trained to about that many, so which side it lands
-//!   on is not something these games can say.  Worth one A/B by `play expl` if a run ever gets
-//!   several times longer; not grounds to change the default.
-//! * `(1.5, 1, 2)` and Linear, as implemented with the lazy discount, are
-//!   3–25× worse.  With `β = 1` the lazy factor is ~1 per visit, so regrets
-//!   are effectively undiscounted while the average still leans on late
-//!   iterates — the mismatch costs more than either choice alone.
+//! * No schedule wins everywhere.  `1.5/0/2` is never the best and never far off
+//!   it at small budgets; vanilla is at least as good until the budget is large.
+//! * `β = 0.5` starts slower and then overtakes hard: by 1.6M iterations 2.6×
+//!   lower exploitability at 12 bb and 13× at 20 bb.  The crossover sits around
+//!   ten iterations per info set, about where a 200 bb run ends.
+//! * `(1.5, 1, 2)` and Linear are 3–25× worse with the lazy discount: at `β = 1`
+//!   the lazy factor is ~1 per visit, so regrets are effectively undiscounted
+//!   while the average still leans on late iterates.
 //!
 //! **Baseline** (`baseline` vs `baseline no-baseline`, production schedule,
 //! 6 seeds, 25k / 100k / 400k):
@@ -58,14 +49,10 @@
 //!   without          .099  .053  .032       .116  .060  .030       .249  .075  .0096
 //! ```
 //!
-//! Between 6% worse and 11% better, about 1% better on average.  The baseline
-//! is a third of the f32 table, and the atomic trainer runs ~20% more nodes
-//! per second without it (`bench_train_paths big` vs `big no-baseline`), so at equal memory and time
-//! it does not pay on these games — hence `train blueprint --no-baseline`.
-//! The caveat is the same as above: these are ≤ 20 bb games, and payoff
-//! variance grows with depth.
-//!
-//! An experiment, not a gate: it answers "which", which has no pass/fail.
+//! Between 6% worse and 11% better, for a third of the table and ~20% of the
+//! atomic trainer's speed (`bench_train_paths big` vs `big no-baseline`), so it
+//! does not pay on these games.  They are ≤ 20 bb, and payoff variance grows with
+//! depth.
 //!
 //! The full modes take tens of minutes each (exact best responses over the
 //! deeper trees dominate); `quick` is a smoke run.

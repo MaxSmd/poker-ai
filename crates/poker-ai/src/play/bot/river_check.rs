@@ -1,13 +1,12 @@
 //! How exploitable the river re-solve is, measured exactly instead of by
 //! playing hands.
 //!
-//! The big blind acts first on the river.  For each thing it can do there, run
-//! the small blind's live solve and let every big-blind hand best-respond to
-//! it; the big blind then takes its best first action, hand by hand.  That is
-//! the most any opponent could win from the river on against the strategy we
-//! really play (up to purification, and with our later decisions taken from
-//! the same solve).  An equilibrium of the same river gives the least that
-//! number can be, so the difference is what our solve gives away.
+//! For each thing the big blind can do first on the river, run the small
+//! blind's live solve, let every big-blind hand best-respond to it, and take the
+//! best first action hand by hand.  That is the most any opponent could win from
+//! the river on (up to purification, and with our later decisions taken from the
+//! same solve).  Subtracting the value of an equilibrium of the same river
+//! leaves what our solve gives away.
 
 use poker_core::action::Action;
 

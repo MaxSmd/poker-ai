@@ -1,21 +1,16 @@
-//! Discounted Counterfactual Regret Minimization (DCFR) discount schedule.
+//! Discounted CFR (DCFR) discount schedule — Brown & Sandholm, AAAI 2019.
 //!
-//! Brown & Sandholm, AAAI 2019.  We use the full three-parameter
-//! form `(α, β, γ) = (1.5, 0, 2)`, not an α-only discount:
+//! The full three-parameter form, by default `(α, β, γ) = (1.5, 0, 2)`:
 //!
-//! * `α = 1.5` — discounts accumulated **positive** regret, suppressing the
-//!   noise of early iterations.
-//! * `β = 0`   — applies a constant 0.5 weight to accumulated **negative**
-//!   regret, letting actions that early noise made look bad recover quickly.
-//! * `γ = 2`   — weights the **strategy-sum** accumulation toward later
-//!   iterations.  This is the parameter that most directly improves the
-//!   deployed blueprint, because the blueprint is the time-averaged strategy,
-//!   not the last iterate.
+//! * `α` discounts accumulated **positive** regret, damping early noise.
+//! * `β` discounts accumulated **negative** regret (`β = 0` halves it every
+//!   iteration), so actions that early noise made look bad recover quickly.
+//! * `γ` weights the **strategy sum** toward later iterations, which matters
+//!   most for the blueprint: the average is what gets deployed.
 //!
-//! Each iteration `t` (1-indexed), before adding the new instantaneous regret,
-//! the running positive/negative regret is multiplied by `t^x / (t^x + 1)`.
-//! The strategy-sum contribution on iteration `t` carries weight `∝ t^γ`, which
-//! is equivalent to DCFR's `(t/(t+1))^γ` running discount up to normalization.
+//! On iteration `t` (1-indexed) the running regret is multiplied by
+//! `t^x / (t^x + 1)` before the new regret is added, and the strategy
+//! contribution carries weight `∝ t^γ`.
 
 /// DCFR discount parameters.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]

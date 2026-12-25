@@ -1,20 +1,11 @@
 //! The canonical two-card-combo bijection: `{a, b} ↔ 0..1326`.
 //!
-//! **This is the only combo ordering in the crate.**  Every reach vector,
-//! belief distribution, CFV vector, and sweep output indexes hands with these
-//! two functions; `features` and `belief_state` re-export them for locality.
+//! **This is the only combo ordering in the crate.**  With a second one, a reach
+//! vector filled in one order and read in the other would misindex every hand,
+//! and CFR would converge to a **wrong** fixed point with no error.
 //!
-//! History (why this module exists): the crate once carried *two different*
-//! bijections — this lower-triangular one in `features` and a first-card-major
-//! one in `belief_state`.  Seeding a `features`-ordered reach vector in
-//! `belief_state` order misindexed every opponent hand and converged CFR to a
-//! stable **wrong** fixed point (silent — no panic, plausible-looking output).
-//! One implementation makes that class of bug unrepresentable.
-//!
-//! The ordering is lower-triangular, high-card-major: `index = hi·(hi−1)/2 + lo`
-//! with `lo < hi`.  The equity sweeps (`board_equities` and friends) iterate
-//! hands in exactly this order in their hot loops, which is why it — and not
-//! the retired first-card-major form — is the canonical one.
+//! Lower-triangular, high-card-major: `index = hi·(hi−1)/2 + lo` with `lo < hi`.
+//! The equity sweeps iterate hands in exactly this order.
 
 /// Number of distinct two-card combinations: `C(52, 2)`.
 pub const NUM_COMBOS: usize = 1326;

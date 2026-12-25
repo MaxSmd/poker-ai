@@ -125,14 +125,11 @@ pub fn load_blueprint_game(dir: &Path, stack: u32, cap: RaiseCaps, verbose: bool
     game
 }
 
-/// Train the **full heads-up NLHE blueprint**
-/// ([`BlueprintHoldem`]) — the real
-/// abstracted game, the cloud-burst training target — with external-sampling
-/// DCFR + the VR-MCCFR baseline, checkpointing each chunk (so a preempted spot
-/// instance resumes with `--resume`).  Card abstraction is loaded from the
-/// `cluster`-built `data/{flop,turn,river}_buckets.bin`; the betting abstraction
-/// is capped at `--cap` raises/street (the feasibility lever — cap 1 fits a
-/// 64 GB box, see `memory_estimate`).
+/// Train the **full heads-up NLHE blueprint** ([`BlueprintHoldem`]) with
+/// external-sampling DCFR + the VR-MCCFR baseline, checkpointing each chunk.
+/// Card abstraction is loaded from the `cluster`-built
+/// `data/{flop,turn,river}_buckets.bin`; betting is capped at `--cap` raises per
+/// street (the main lever on memory, see `memory_estimate`).
 ///
 /// ```text
 /// train blueprint [iters] [stack_bb] [seed] [flags]
@@ -161,10 +158,8 @@ pub fn load_blueprint_game(dir: &Path, stack: u32, cap: RaiseCaps, verbose: bool
 ///   --data=DIR         artifact directory (default `data/`)
 /// ```
 ///
-/// Exploitability is NOT measured in-loop: the sampled best-response bound needs
-/// infeasibly many samples on this tree (it read *negative* at practical
-/// counts).  Measure the trained artifact with `play expl` (the vectorized
-/// abstract-game BR) as a milestone metric instead.
+/// Exploitability is NOT measured in-loop; measure the trained artifact with
+/// `play expl`.
 pub fn run_blueprint(args: &[String]) {
     if args.iter().any(|a| a == "--soa") {
         run_blueprint_soa(args);

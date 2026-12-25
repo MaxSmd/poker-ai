@@ -1,18 +1,11 @@
 //! Hand-strength and equity features for card abstraction.
 //!
-//! The quality of card bucketing sets the strategic ceiling of the whole bot,
-//! and bucketing clusters on these features.  The atomic primitive is
-//! [`river_equity`]: the exact probability that a hand beats a uniformly random
-//! opponent hand on a *complete* board.  Everything else — expected hand
-//! strength over future runouts, its second moment, draw potential, and the
-//! equity-distribution histogram the clusterer actually consumes — is built by
-//! averaging that primitive over the possible board completions.
-//!
-//! These are computed exactly (full enumeration).  Exact is the right choice
-//! for correctness and for the river/turn; the flop's ~10⁶-evaluation cost per
-//! hand is why results are cached by suit-isomorphic key and computed per board
-//! by the sweep in `sweep.rs` rather than per hand.  Correctness first, speed via
-//! the cache second.
+//! The features that card bucketing clusters on, all computed exactly.  The
+//! primitive is [`river_equity`]: the probability that a hand beats a uniformly
+//! random one on a *complete* board.  Expected hand strength, its second moment,
+//! draw potential and the equity histogram average it over the possible board
+//! completions.  The offline build computes them per board with the sweeps in
+//! `sweep.rs`.
 
 mod equity;
 mod ochs;

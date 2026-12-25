@@ -1,7 +1,5 @@
-//! The metrics that run in the loop: cheap enough to call every checkpoint.
-//!
-//! Their expensive reference counterparts (AIVAT, sampled BR) live in
-//! [`crate::validation::evaluation`].
+//! Exploitability metrics: exact and vectorized best response in the abstract
+//! game, and local best response against the live agent.
 
 pub mod exploitability;
 pub mod lbr;

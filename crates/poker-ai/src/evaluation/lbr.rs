@@ -1,24 +1,15 @@
 //! **Local best response** (LBR) — a lower bound on the *live agent's*
 //! exploitability, in real chips.
 //!
-//! ## Why this exists when `play expl` already reports a number
+//! [`crate::evaluation::vector_br`] best-responds to the **blueprint** in the
+//! abstract game.  It cannot see the agent that actually plays (range tracking,
+//! purification, re-solving), and a true best response to that would have to run
+//! a ~2 s resolve at millions of nodes.
 //!
-//! [`crate::evaluation::vector_br`] best-responds to the **blueprint**, walking
-//! the abstract game.  It cannot see the agent that actually plays: preflop
-//! lookups, Bayes range tracking, purification, and per-decision re-solving of
-//! the real public state.  A true best response to *that* would have to run the
-//! agent's own resolve at every node it reaches — millions of nodes at ~2 s
-//! each — which is why the literature does not compute one.
-//!
-//! LBR (Lisý & Bowling 2017) sidesteps it.  Rather than best-responding to the
-//! agent's strategy, LBR *plays* the agent, choosing at each of its own
-//! decisions the action that maximizes an immediate, locally-computed value.
-//! The result is a legitimate strategy, so **its win rate is a valid lower
-//! bound on the agent's exploitability** — a bound that holds no matter how
-//! crude LBR's internal model is.  Model quality only affects how *tight* the
-//! bound is, never whether it is sound.  That property is what makes this
-//! measurable at all, and it is the reason the numbers below can be reported
-//! without an argument about whether the responder was strong enough.
+//! LBR (Lisý & Bowling 2017) instead *plays* the agent, choosing the action that
+//! maximizes a simple local value.  That is a legitimate strategy, so **its win
+//! rate is a valid lower bound on the agent's exploitability** however crude the
+//! local model is; the model only affects how *tight* the bound is.
 //!
 //! ## The local value model
 //!
@@ -33,40 +24,23 @@
 //!               d = L − our street bet,  f = d / (pot + d)
 //! ```
 //!
-//! Two deliberate modelling choices, both stated because they bound the result:
+//! * **`f` is minimum-defense frequency**: the agent is assumed to fold exactly
+//!   the fraction that makes LBR's bluff break even, as an equilibrium opponent
+//!   would.
+//! * **`e' = (e − f) / (1 − f)`,** clamped to `[0, 1]`: LBR's equity against what
+//!   remains after the worst `f` of the range folds.
 //!
-//! * **`f` is minimum-defense frequency.** The agent is assumed to fold exactly
-//!   the fraction of its range that makes LBR's bluff break even — what an
-//!   equilibrium opponent does. A real agent that over-folds is exploited *more*
-//!   than this predicts, so the bound stays valid.
-//! * **`e' = (e − f) / (1 − f)`,** clamped to `[0, 1]`: after the worst `f` of
-//!   the range folds, LBR's equity against what remains is its equity against
-//!   the whole range less the part that got away. This is the standard
-//!   correction, and it keeps LBR from over-valuing a bet into a range that only
-//!   continues with its strong hands.
-//!
-//! LBR chooses among exactly the actions [`legal_actions`] offers, so it never
-//! constructs a bet the engine would reject and never gets credit for a sizing
-//! the agent could not have faced.
-//!
-//! ## What this version does not do
-//!
-//! It does **not** narrow its model of the agent's range using the agent's
-//! observed actions — the range stays uniform-minus-blockers for the whole
-//! hand. A range-tracking LBR is strictly stronger and would report a *larger*
-//! number. This one is the conservative floor, and the floor is the honest
-//! thing to publish first.
+//! LBR chooses among exactly the actions [`legal_actions`] offers.  It does
+//! **not** narrow the agent's range by its observed actions — the range stays
+//! uniform-minus-blockers — so a range-tracking LBR would report a *larger*
+//! number.
 //!
 //! ## Luck adjustment
 //!
-//! Both hands are known here, so every hand also gets an AIVAT-adjusted
-//! result: the card-luck correction of [`crate::play::luck`] plus the agent's
-//! own action-luck term (`HandState::action_luck_chips`).  Each correction
-//! has zero mean, so the adjusted win rate estimates the same quantity with a
-//! tighter interval — which is what makes paired ablations between agent
-//! configurations readable at a few thousand hands.  LBR's own randomness is
-//! not corrected (its policy distribution is not exposed), which is still
-//! unbiased, only less tight.
+//! Both hands are known here, so every hand also gets an AIVAT-adjusted result:
+//! the card-luck correction of [`crate::play::luck`] plus the agent's own
+//! action-luck term (`HandState::action_luck_chips`).  LBR's own randomness is
+//! not corrected, which is still unbiased, only less tight.
 
 use poker_core::state::{GameState, MAX_PLAYERS, NO_CARD};
 use poker_core::{legal_actions, Action};
@@ -180,7 +154,6 @@ fn token(gs: &GameState, act: Action) -> String {
     }
 }
 
-/// Map the agent's wire token back to an engine action.
 /// The legal aggressive action in LBR's game closest to a bet **to** `to`.
 ///
 /// LBR's game offers only the engine's own raise sizes, while the agent
@@ -434,8 +407,8 @@ mod tests {
         assert!(out.adj_bb100().is_finite() && out.adj_ci95().is_finite());
     }
 
-    /// The spot that used to panic the engine: SB limps, the agent (BB)
-    /// raises to 200, but LBR's menu has 220 as its smallest raise.
+    /// SB limps and the agent (BB) raises to 200, but LBR's menu has 220 as its
+    /// smallest raise: applying the raw amount would panic the engine.
     #[test]
     fn an_off_menu_bet_snaps_to_the_nearest_legal_size() {
         let mut holes = [[NO_CARD; 2]; MAX_PLAYERS];

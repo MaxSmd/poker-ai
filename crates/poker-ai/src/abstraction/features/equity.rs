@@ -1,13 +1,10 @@
 //! Per-hand exact equity primitives.
 //!
-//! [`river_equity`] is the atomic one: the exact probability a hand beats a
-//! uniformly random opponent on a complete board.  Everything above it here
-//! ([`ehs`], [`ehs_histogram`]) averages it over
-//! board completions, one hand at a time — the readable definition of each
-//! feature.  The offline build does not call these per hand; it uses the
-//! all-hands-at-once sweeps in [`super::sweep`], which are exact and ~1000×
-//! cheaper.  These stay as the definitional reference (and the sweeps' test
-//! oracle), plus [`hand_vs_hand_equity`] for the resolver's leaf evaluation.
+//! [`river_equity`] is the exact probability a hand beats a uniformly random
+//! opponent on a complete board; [`ehs`] and [`ehs_histogram`] average it over
+//! board completions.  These are the readable definitions and the test oracle
+//! for the ~1000× cheaper sweeps in [`super::sweep`], which the offline build
+//! uses.  [`hand_vs_hand_equity`] serves the resolver's leaf evaluation.
 
 use poker_core::evaluate_7_lut;
 
@@ -40,15 +37,15 @@ pub fn river_equity(hole: [u8; 2], board: [u8; 5]) -> f64 {
     (win as f64 + 0.5 * tie as f64) / total as f64
 }
 
-/// depth-limited leaf evaluator, where both hands are known and the remaining
-/// board is rolled out.  An empty board enumerates all C(48,5) ≈ 1.7M runouts
-/// (a few tens of ms with the LUT) — used by the luck-adjusted match scorer,
-/// which needs the exact tower property `E[eq after a reveal] = eq before`.
 /// Exact equity of `h0` against the *specific* opponent hand `h1` on a partial
 /// `board` (length 0 to 5), enumerating every runout.
 ///
 /// Returns `P(h0 wins) + 0.5·P(tie)`, in `[0, 1]`; `h1`'s equity is the
 /// complement.  This is the all-in showdown value used by the resolver's
+/// depth-limited leaf evaluator, where both hands are known and the remaining
+/// board is rolled out.  An empty board enumerates all C(48,5) ≈ 1.7M runouts
+/// (a few tens of ms with the LUT) — used by the luck-adjusted match scorer,
+/// which needs the exact tower property `E[eq after a reveal] = eq before`.
 pub fn hand_vs_hand_equity(h0: [u8; 2], h1: [u8; 2], board: &[u8]) -> f64 {
     assert!(board.len() <= 5, "board must have at most 5 cards");
     let mut used = 0u64;
@@ -74,9 +71,8 @@ pub fn hand_vs_hand_equity(h0: [u8; 2], h1: [u8; 2], board: &[u8]) -> f64 {
     };
 
     // Enumerate every `need`-card completion (combinations of `remaining`) by
-    // recursion on the slot index; `need` ≤ 2 covers the resolver's hot path
-    // exactly as the old hand-rolled loops did, deeper boards are the offline
-    // luck-scorer path.
+    // recursion on the slot index.  `need` ≤ 2 is the resolver's hot path;
+    // deeper boards are the offline luck-scorer path.
     fn complete(
         remaining: &[u8],
         from: usize,

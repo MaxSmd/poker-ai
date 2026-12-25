@@ -38,7 +38,8 @@ pub(super) fn capped_legal(gs: &GameState, raises: u32, raise_cap: u32) -> Vec<A
 
 /// `menu` with the opponent's `observed` action in it.  A real bet replaces the
 /// menu sizes within 5% of the pot of it — two near-identical bets would only
-/// split its range arbitrarily — and joins in size order otherwise.
+/// split its range arbitrarily — and joins in size order otherwise.  A shove
+/// the raise cap dropped from the menu joins at the end.
 fn with_observed(mut menu: Vec<Action>, gs: &GameState, observed: Action) -> Vec<Action> {
     if let Action::Raise(to) = observed {
         let near = (gs.pot + gs.current_bet) / 20;
@@ -48,6 +49,8 @@ fn with_observed(mut menu: Vec<Action>, gs: &GameState, observed: Action) -> Vec
             .position(|a| matches!(a, Action::Raise(l) if *l > to) || matches!(a, Action::AllIn))
             .unwrap_or(menu.len());
         menu.insert(at, observed);
+    } else if observed == Action::AllIn && !menu.contains(&observed) {
+        menu.push(observed);
     }
     menu
 }
@@ -60,6 +63,21 @@ impl VectorCfr {
             Some(observed) if path.is_empty() => with_observed(menu, gs, observed),
             _ => menu,
         }
+    }
+
+    /// Take `act` at the node `path` leads to: the next state, and the raises
+    /// that count against the cap there.  The opponent's observed action is not
+    /// one of them — it has already happened, and the cap bounds what the solve
+    /// may still add to it.
+    pub(super) fn step(&self, gs: &GameState, raises: u32, path: &[u8], act: Action) -> (GameState, u32) {
+        let mut next = gs.clone();
+        if path.is_empty() && self.observed == Some(act) {
+            next.apply_real_action(act);
+            return (next, raises);
+        }
+        next.apply_action(act);
+        let raised = next.current_bet > gs.current_bet;
+        (next, raises + raised as u32)
     }
 
     pub(super) fn build(&mut self, gs: GameState, history: Vec<u8>, raises: u32, prep: usize) -> usize {
@@ -113,10 +131,7 @@ impl VectorCfr {
         let acts = self.menu(&gs, raises, &history);
         let mut children = Vec::with_capacity(acts.len());
         for (i, &act) in acts.iter().enumerate() {
-            let old_bet = gs.current_bet;
-            let mut next = gs.clone();
-            next.apply_action(act);
-            let r = if next.current_bet > old_bet { raises + 1 } else { raises };
+            let (next, r) = self.step(&gs, raises, &history, act);
             let mut h = history.clone();
             h.push(i as u8);
             children.push(self.build(next, h, r, prep));

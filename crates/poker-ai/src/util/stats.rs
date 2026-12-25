@@ -2,9 +2,7 @@
 //!
 //! A match is a stream of per-hand results in big blinds; what gets reported
 //! is the mean in bb/100 and a 95% interval on it.  Every runner (Slumbot,
-//! LBR) reports both a raw and a luck-adjusted figure, so the same three
-//! running sums and two formulas were written out four times — once with the
-//! `n < 2` guard and three times without.
+//! LBR) reports both a raw and a luck-adjusted figure from these running sums.
 
 /// A running win rate over per-hand results (bb).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

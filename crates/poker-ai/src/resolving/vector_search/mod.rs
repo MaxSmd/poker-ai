@@ -1,52 +1,34 @@
 //! Pluribus-style depth-limited search, **vectorized over both ranges**.
 //!
-//! Its predecessor dealt one hand pair per iteration and kept a strategy per
-//! hand, so with a few thousand iterations each of the ~1000 hands in a range
-//! was trained on one or two noisy rollouts.  Its range-wide strategies came
-//! out near-random (both players shoving 5–10% on every flop where the
-//! blueprint never does) and our actual hand optimized against that noise:
-//! the big blind led the flop 52% against Slumbot's 15% and the search lost
-//! −52 ± 31 bb/100.  (Removed; `resolving/depth_limited.rs` in the history.)
-//!
-//! This is the form Pluribus uses for subgames it can afford to traverse
-//! (Brown & Sandholm, *Science* 2019: "an optimized vector-based form of
-//! Linear CFR that samples only chance events"):
+//! The form Pluribus uses for subgames it can afford to traverse (Brown &
+//! Sandholm, *Science* 2019):
 //!
 //! * the public tree of the **current betting round** is walked once per
 //!   iteration with a length-1326 vector per node, so **every hand of both
-//!   ranges is updated every iteration**;
+//!   ranges is updated every iteration**.  Dealing one hand pair at a time
+//!   leaves most hands near-random, and our hand then optimizes against noise;
 //! * the only sampling is the **board runout**: each iteration deals one
 //!   turn/river completion, shared by every leaf;
 //! * at each depth-limit leaf **both players choose among K continuation
-//!   strategies** for the rest of the hand — the blueprint and the blueprint
-//!   biased toward folding, calling and raising — and the value of each
-//!   choice is the exact expectation of both following the blueprint on the
-//!   sampled runout, computed range-against-range (a vectorized walk of the
-//!   blueprint's remaining tree, not a rollout).  Sampled rollouts were
-//!   tried and dropped: their noise is independent per leaf, so it does not
-//!   cancel in the regrets the way the shared runout's does, and regret
-//!   matching spreads it over the four bet sizes — at 57 iterations a flop
-//!   range that converges to 96% check played 50% check with two rollouts
-//!   per leaf, 96% with exact walks.
-//! * the search starts at the blueprint (warm start): with the few
-//!   iterations a 3 s budget affords on a deep flop, a cold start is still
-//!   near uniform.
+//!   strategies** — the blueprint, and the blueprint biased toward folding,
+//!   calling and raising — valued by an exact range-against-range walk of the
+//!   blueprint's remaining tree.  Rollouts there are too noisy: their noise is
+//!   independent per leaf and does not cancel in the regrets;
+//! * the search starts at the blueprint, because the few iterations a deep
+//!   flop affords would leave a cold start near uniform.
 //!
-//! The solver is Linear CFR (Pluribus's choice; any [`Discount`] can be
-//! set) with alternating updates.  Not CFR⁺: its regret floor is fragile
-//! under sampled chance, and in the oracle test it converged far slower.
+//! The solver is Linear CFR (any [`Discount`] can be set) with alternating
+//! updates.  Not CFR⁺, whose regret floor is fragile under sampled chance.
+//! Measurements behind these choices are in `docs/measurements.md`.
 //!
-//! **Card removal and the sampled runout.**  A runout that uses one of a
-//! pair's four hole cards cannot happen with that pair, so each iteration's
-//! leaf values only count pairs that avoid it.  The chance that a uniform
-//! runout of `k` cards avoids four given cards is the same for every pair,
-//! `C(N−4, k) / C(N, k)` with `N` the cards off the board, so dividing the
-//! leaf values by it makes every iteration an unbiased estimate of the exact
-//! runout average — the same per-pair convention as `board_runout_cfvs`.
+//! **Card removal and the sampled runout.**  A runout that uses one of a pair's
+//! four hole cards cannot happen with that pair, so leaf values only count pairs
+//! that avoid it.  A uniform runout of `k` of the `N` cards off the board does so
+//! with probability `C(N−4, k) / C(N, k)`, the same for every pair; dividing by
+//! it makes every iteration an unbiased estimate of the exact runout average.
 //!
 //! Correctness is gated against the explicit-deal oracle: with one check-down
-//! continuation the leaves are worth exactly the oracle's check-down leaf, so
-//! the strategy must be near-unexploitable there.
+//! continuation the strategy must be near-unexploitable there.
 //!
 //! The code: `tree` builds the round and its warm start, `walk` values the
 //! leaves, `safety` is the re-solving gadget, `report` the debug account;
@@ -114,18 +96,14 @@ pub struct VectorSearchConfig {
     /// `prune` times its payoff to the hand.  `0` prunes only exact zeros,
     /// which is exact.
     pub prune: f64,
-    /// Safe search (after Brown & Sandholm's re-solving gadget): each
-    /// opponent hand may decline the searched game and take its value under
-    /// the blueprint instead.  That reference is the hand's *on-policy*
-    /// blueprint value (both players on the blueprint), not the
-    /// best-response value against it (the CBV Resolve uses), which would
-    /// cost a best-response pass per iteration.  So the bound is on the
-    /// opponent's range as a whole: the search cannot give the range more
-    /// than the blueprint did, but against an exploitable blueprint
-    /// (on-policy values below the CBVs) one hand can still gain beyond
-    /// what the blueprint conceded while others lose.  Unsafe, the search
-    /// optimized against a blueprint-like opponent: +44 bb/100 against the
-    /// blueprint itself, −32 ± 21 against Slumbot.
+    /// Safe search (after Brown & Sandholm's re-solving gadget): each opponent
+    /// hand may decline the searched game and take its *on-policy* blueprint
+    /// value instead (both players on the blueprint).  The best-response value
+    /// Resolve uses would cost a best-response pass per iteration.
+    ///
+    /// So the bound is on the opponent's range as a whole: against an exploitable
+    /// blueprint one hand can still gain while others lose.  Unsafe, the search
+    /// beat the blueprint and lost to Slumbot (`docs/measurements.md`).
     pub safe: bool,
     pub seed: u64,
     /// Fill [`SearchResult::report`].

@@ -1,26 +1,16 @@
 //! The playing agent: blueprint policy + belief tracking + postflop re-solving.
 //!
-//! Decision architecture (Pluribus-style split, sized to what a single machine
-//! can compute in real time at 200 bb):
-//!
-//! * **Preflop** — play directly from the trained blueprint: translate the real
-//!   hand into the abstract game ([`AbstractHand`]), look up the average
-//!   strategy at the info key, purify + sample.
+//! * **Preflop** — the blueprint: translate the real hand into the abstract
+//!   game ([`AbstractHand`]), look up the average strategy, purify, sample.
 //! * **Flop / turn** — the blueprint too, or the depth-limited search
 //!   (`BotConfig::search`).
-//! * **River**, and any postflop spot the abstraction has lost track of —
-//!   full-range re-solve of the *actual* public state with the vectorized
-//!   public-tree CFR: the resolve root carries the real pot and stacks
-//!   (off-tree bets included, so translation distortion vanishes exactly where
-//!   the money is deepest), and the resolved root distribution is played
-//!   directly in real chips.  A **river** resolve is exact to showdown; a turn
-//!   or flop one cuts at the next card, with the opponent choosing among K
-//!   continuations at the leaf (`BotConfig::continuations`).
-//! * **Continual re-solving** (DeepStack-style, on by default) — every resolve
-//!   extracts the opponent's per-hand counterfactual values under the emitted
-//!   strategy; the next resolve in the same hand is constrained by the CFV
-//!   gadget (per-hand Follow/Terminate), so the opponent cannot profit from our
-//!   strategy being recomputed between decisions.
+//! * **River**, and any postflop spot the abstraction has lost track of — a
+//!   full-range re-solve of the *actual* public state, so bet sizes are not
+//!   rounded where the pots are largest.  Exact to showdown on the river; a
+//!   turn or flop solve is cut at the next card (`BotConfig::continuations`).
+//! * **Continual re-solving** (DeepStack-style, on by default) — each resolve
+//!   passes the opponent's per-hand counterfactual values to the next one in
+//!   the hand, whose gadget holds the opponent to them.
 //!
 //! Both ranges are maintained per hand; the opponent's is additionally
 //! filtered by card removal (board + our own hole cards).
@@ -55,51 +45,28 @@ pub struct BotConfig {
     /// kept lower than `river_iters` because runout leaves make each iteration
     /// far costlier.
     pub turn_iters: u64,
-    /// Raise cap inside a resolve (bounds the public tree; used at every street).
+    /// Raise cap inside a resolve (bounds the public tree; used at every
+    /// street).  A bet we are facing does not count against it.
     pub river_cap: u32,
-    /// Rest-of-hand pot scales for the turn/flop depth-limit continuation choice:
-    /// the opponent picks among these at each runout leaf, so the
-    /// resolve is robust to the post-leaf betting a plain check-down ignores.
-    /// `scales[0]` should be `0.0`; `[0.0]` is a single check-down (no chooser).
+    /// Rest-of-hand pot scales for the turn/flop depth-limit continuation
+    /// choice: the opponent picks among these at each runout leaf.  `scales[0]`
+    /// should be `0.0`; `[0.0]` is a single check-down (no chooser).
     ///
-    /// This leaf over-folds, which is why turn and flop re-solving is kept to
-    /// [`Self::resolve_desynced`].  On the 792 logged spots where Slumbot leads
-    /// the turn into our small blind it folds 81% (Slumbot 43%, the blueprint
-    /// 40%): the opponent picks the river pot per hand — large when ahead,
-    /// small when behind — which prices every marginal call as a loser.  A
-    /// plain check-down errs the other way (20%).  Re-solving every flop with
-    /// it folded 66% of small-blind decisions facing a bet (Slumbot 33-37%).
+    /// This leaf over-folds, because the opponent picks the river pot per hand —
+    /// large when ahead, small when behind.  That is why turn and flop
+    /// re-solving is kept to [`Self::resolve_desynced`]
+    /// (`docs/measurements.md`).
     pub continuations: Vec<f64>,
     /// Runout completions evaluated per iteration at each depth-cut leaf
-    /// (`0` = exact).  The lever that makes turn and flop re-solving affordable
-    /// at all: a flop leaf has 1176 completions and a turn leaf 48, and the
-    /// resolve pays that *per iteration*.  Sampling trades per-iteration
-    /// accuracy — which CFR averages away across iterations — for latency,
-    /// which it cannot.
+    /// (`0` = exact).  Sampling trades per-iteration accuracy, which CFR
+    /// averages away, for latency.
     ///
-    /// Seconds per decision at 500 iterations (`bench_resolve_cost`, 16
-    /// threads):
+    /// At 64 the turn stays exact (it has only 48 completions) and a flop
+    /// decision takes 2.1 s instead of 24.6 s (`docs/measurements.md`).  More is
+    /// a better strategy, so raise it on a machine with headroom.
     ///
-    /// ```text
-    ///   sample     turn    flop
-    ///   exact       2.1    24.6
-    ///       16      0.9     1.1
-    ///       32      1.4     1.6
-    ///       64      1.9     2.1   <-- default
-    ///      128      1.9     3.3
-    ///      256      1.8     6.1
-    /// ```
-    ///
-    /// 64 is chosen so the **turn stays exact** — it has only 48 completions,
-    /// so anything at or above that clamps to the full sweep — while the flop
-    /// samples 64 of 1176 and lands beside the river's 1.9 s. Below 64 the turn
-    /// starts being sampled to save time it does not need to save; above it,
-    /// only the flop gets slower. More completions is strictly better strategy
-    /// at equal latency, so raise this on a machine with headroom.
-    ///
-    /// Ignored on the river (a complete board has no runout) and by CFV
-    /// extraction, which runs once per resolve and stays exact because its
-    /// output is the safety guarantee the next continual resolve carries.
+    /// Ignored on the river and by CFV extraction, which stays exact because the
+    /// next resolve's safety rests on it.
     pub runout_sample: usize,
     /// Continual re-solving (DeepStack-style): carry the opponent's
     /// counterfactual values from each resolve and constrain the next one
@@ -145,15 +112,10 @@ pub struct BotConfig {
     pub opp_range_floor: f64,
     /// Play flop and turn decisions by depth-limited search with blueprint
     /// continuation strategies at the leaves
-    /// ([`crate::resolving::vector_search`]) instead of the resolver or the
-    /// blueprint.  Only where the abstract mirror is in sync — the search
-    /// runs in the blueprint's own game; anything else falls back to the
-    /// usual path.  Off by default (`--search` turns it on).
-    ///
-    /// Against Slumbot (luck-adjusted bb/100, the 20B-iteration blueprint,
-    /// 2026-12): safe search −6.8 ± 22.0 over 20k hands, the blueprint alone
-    /// −19.6 ± 27 over 10k, and the search without its gadget
-    /// ([`Self::search_safe`]) −32.2 ± 21.2 and −33.6 ± 24.1.
+    /// ([`crate::resolving::vector_search`]).  Only where the abstract mirror is
+    /// in sync, since the search runs in the blueprint's own game.  Off by
+    /// default: better than the blueprint against Slumbot, but within noise
+    /// (`docs/options.md`).
     pub search: bool,
     /// Time budget per vectorized turn search, in milliseconds.  The turn
     /// converges within ~50 iterations (2 s on halle buys ~65).
@@ -266,14 +228,10 @@ pub struct HandState {
 /// average strategy at every node, both seats.
 ///
 /// The opponent's replies to a searched action are read with the search's
-/// strategy for the opponent, not the blueprint's (Pluribus's belief
-/// update).  The blueprint's reply at that node answers the range the
-/// blueprint would have bet; the search bets its own range, and a real
-/// opponent answers that one.  Read with the blueprint, the range the river
-/// resolver started from was off: after searched lines Slumbot called our
-/// river shoves with the best of it twice as often (weak hands among called
-/// shoves 44%, blueprint lines 19%), and the search lost −32 ± 21 bb/100
-/// where the blueprint lost ~4.
+/// strategy for the opponent (Pluribus's belief update), not the blueprint's:
+/// the blueprint's reply answers the range the *blueprint* would have bet.
+/// Reading them with the blueprint gave the river solve a wrong range and lost
+/// to Slumbot (`docs/measurements.md`).
 #[derive(Clone)]
 pub(crate) struct SearchMemo {
     /// The abstract street searched and the history length at its root:
@@ -338,21 +296,17 @@ pub struct Bot {
 
 /// How often the agent's abstract mirror of the real hand broke down.
 ///
-/// The blueprint's betting abstraction is capped, so an opponent who raises
-/// past the cap produces a real event with **no abstract node**.  Two things
-/// then happen, and neither announces itself:
+/// A raise past the blueprint's cap maps onto the abstract all-in.  Once that is
+/// called the abstract hand is over, and if the real stacks still play on, every
+/// later spot has **no abstract node** (a *desync*):
 ///
-/// * the event is skipped, so the opponent's range stops being updated — every
-///   later belief in the hand is conditioned on a strictly incomplete history;
-/// * our own decisions have no blueprint node: postflop they are re-solved
-///   from the real state (unless `BotConfig::resolve_desynced` is off), and
-///   otherwise fall through to `decide_desynced`, which knows only pot odds
-///   against a frozen range and never raises.
+/// * later events are skipped, so the opponent's range stops being updated;
+/// * our own decisions are re-solved from the real state postflop (unless
+///   `BotConfig::resolve_desynced` is off), and otherwise fall through to
+///   `decide_desynced`.
 ///
-/// Both degrade play in ways that look exactly like "re-solving is bad", so the
-/// rate has to be measured before any conclusion is drawn about the resolver.
-/// Against a near-equilibrium opponent this should be rare; against one that
-/// raises constantly it need not be.
+/// Both look exactly like "re-solving is bad", so check this rate before
+/// concluding anything about the resolver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrackingCounts {
     /// Opponent (or our own echoed) events the abstraction could not map,
@@ -598,9 +552,9 @@ impl Bot {
 
         // Desync guard: only translate events the abstract game has a node for.
         // A skipped event is an opponent action the range never sees, so it is
-        // counted as unmapped — the typical desync (a raise past the cap mapped
+        // counted as unmapped.  The typical desync (a raise past the cap mapped
         // to all-in and called, abstract hand over, real hand still running)
-        // produces nothing *but* skipped events, and used to read as 0%.
+        // produces nothing *but* skipped events.
         if !hs.hand.expects(&self.game, seat, ev.street) {
             self.tracking.events += 1;
             self.tracking.unmapped_events += 1;
@@ -624,10 +578,9 @@ impl Bot {
             }
             hs.hand.apply(&self.game, idx);
         } else {
-            // Post-cap aggression: no abstract node, so the range update for
-            // this event never happens.  Counted, because a high rate here
-            // means the beliefs every resolve starts from are conditioned on a
-            // truncated history.
+            // No abstract action fits, so the range update for this event never
+            // happens.  Counted, because a high rate here means the beliefs
+            // every resolve starts from are conditioned on a truncated history.
             self.tracking.unmapped_events += 1;
         }
     }
@@ -636,14 +589,11 @@ impl Bot {
     /// *current* (pre-action) abstract node: multiply each hand's probability
     /// by the likelihood of the action with that hand.
     ///
-    /// The two seats read different likelihoods.  The opponent's is the
-    /// blueprint's probability of the action — our model of a player we cannot
-    /// see inside.  Ours is the probability we actually **play** it with: the
-    /// blueprint's distribution after purification ([`Bot::play_distribution`]),
-    /// because that is what the action was drawn from.  Using the raw
-    /// blueprint for ourselves keeps every hand that takes this action 5% of
-    /// the time in our range, although we never take it with that hand — and
-    /// the river re-solve then defends, and bluffs, a range we do not hold.
+    /// The opponent's likelihood is the blueprint's probability of the action.
+    /// Ours is the probability we actually **play** it with, after purification
+    /// ([`Bot::play_distribution`]).  The raw blueprint would keep hands in our
+    /// range that we never play this way, and the river re-solve would then
+    /// defend a range we do not hold.
     ///
     /// Returns whether the likelihoods came from the search ([`SearchMemo`]).
     fn update_range(&self, hs: &mut HandState, seat: usize, action_index: u8) -> bool {

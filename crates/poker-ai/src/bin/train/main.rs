@@ -1,14 +1,9 @@
 //! Blueprint training entrypoint.
 //!
-//! The no-subcommand form trains a *converging* heads-up blueprint — a push/fold
-//! NLHE strategy over the real `poker-core` engine — with external-sampling DCFR
-//! and writes the average strategy to `data/blueprint_pushfold.bin`.
-//!
-//! Push/fold is the right first target: it has no postflop, so it converges
-//! without the cloud-scale card abstraction (see
-//! [`poker_ai::games::push_fold`]).  The full-game blueprint
-//! ([`poker_ai::games::blueprint`]) reuses this exact training loop; only the
-//! `Game` changes.
+//! Without a subcommand it trains a heads-up push/fold blueprint
+//! ([`poker_ai::games::push_fold`]), which needs no card abstraction, and writes
+//! it to `data/blueprint_pushfold.bin`.  `train blueprint` runs the same training
+//! loop on the full game ([`poker_ai::games::blueprint`]).
 //!
 //! ```text
 //! train [iters] [stack_bb] [seed] [flags]
@@ -70,8 +65,8 @@ pub fn pushfold_pruning() -> PruningConfig {
 
 /// Emit one machine-readable JSON metrics line for an external experiment
 /// tracker — the `scripts/train_wandb.py` Weights & Biases logger parses these.
-/// A **no-op** unless `POKER_AI_METRICS` is set in the environment, so plain
-/// `train` runs are byte-identical to before (the wrapper sets the var).
+/// A **no-op** unless `POKER_AI_METRICS` is set in the environment (the wrapper
+/// sets it).
 ///
 /// `tag` is the line prefix (`wandb-config` once at startup, `wandb` per
 /// checkpoint); each `value` must already be a valid JSON literal (numbers bare,
@@ -88,12 +83,11 @@ pub fn emit_metric(tag: &str, fields: &[(&str, String)]) {
 /// Progress + evaluation cadence for the training loops.
 ///
 /// The trainer reports once per `chunk` iterations (and checkpoints there, so an
-/// interruption costs ≤ one chunk).  The default is ~1% of the run — frequent
-/// progress lines instead of the old `iters/10` (which left a 300 M-iter run
-/// silent for tens of minutes before its first line).  The push/fold
-/// exploitability eval (a 2 M-deal MC best response) adds up across ~100
-/// progress lines, so it runs only every `expl_every`-th chunk (plus always on
-/// the final one).
+/// interruption costs ≤ one chunk).  The default is ~1% of the run, so a
+/// 300 M-iter run is not silent for tens of minutes before its first line.  The
+/// push/fold exploitability eval (a 2 M-deal MC best response) adds up across
+/// ~100 progress lines, so it runs only every `expl_every`-th chunk (plus always
+/// on the final one).
 pub struct Cadence {
     pub chunk: u64,
     pub expl_every: u64,

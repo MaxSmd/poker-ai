@@ -1,26 +1,17 @@
-//! Heads-up No-Limit Hold'em bridge — the first time the solver meets the real
-//! `poker-core` engine — the thin bridge between the two.
+//! Heads-up No-Limit Hold'em bridge — the thin layer between the solver and the
+//! real `poker-core` engine.
 //!
-//! Full NLHE has an intractable chance space (every hole-card and board deal),
-//! so a blueprint needs sampling plus card abstraction.  Before any of that,
-//! this module proves the *wiring*: that the `Game` trait can drive
-//! `poker_core::GameState` end-to-end — legal actions, action application,
-//! terminal payoffs with real 7-card evaluation — and that CFR converges over
-//! it.
+//! Full NLHE has an intractable chance space.  This module enumerates a small
+//! **curated set of concrete deals** instead, so the full-traversal solver and
+//! exact best response apply, and proves the *wiring*: that the `Game` trait can
+//! drive `poker_core::GameState` end to end and that CFR converges over it.
+//! Every bet size, side pot and showdown comes from `poker-core`.
 //!
-//! ## How it stays tractable *and* real
+//! **Hidden information** is preserved: a player keys information sets on its
+//! *own* hole cards, so deals that differ only in the opponent's hand are
+//! indistinguishable to it.
 //!
-//! Rather than a full deal, the game enumerates a small **curated set of
-//! concrete deals**.  This keeps the chance space enumerable (so the validated
-//! full-traversal solver and exact best response apply unchanged) while
-//! preserving the essential feature of poker: **hidden information**.  A player
-//! keys information sets on its *own* hole cards, so when several deals share a
-//! player's hand but differ in the opponent's, that player genuinely cannot
-//! tell them apart — exactly the uncertainty CFR must resolve.
-//!
-//! This is a real-mechanics integration target, not an abstraction: every bet
-//! size, side-pot, and showdown comes from `poker-core`.  Replacing the curated
-//! deal set with sampled deals plus bucketed keys would be the next step.
+//! Sampled deals with bucketed keys are [`crate::games::blueprint`].
 
 use poker_core::state::{GameState, MAX_PLAYERS, NO_CARD};
 use poker_core::{legal_actions, make_card};

@@ -34,8 +34,7 @@ pub(super) struct Ctx<'a> {
     /// Turn/river runout sampling: `0` enumerates every card (exact, only
     /// tractable on small games — the deep 200 bb tree × 48 × 44 does not
     /// finish); `k > 0` samples `k` cards per reveal and averages, the mode
-    /// that makes a real blueprint measurable.  See [`sample_flops`]-style
-    /// determinism note on [`best_response_value`].
+    /// that makes a real blueprint measurable.
     board_samples: usize,
     /// Base RNG seed; per-reveal streams are derived deterministically from
     /// this and the board prefix, so a fixed seed is fully reproducible even
@@ -365,24 +364,15 @@ impl<'a> Ctx<'a> {
 /// Fraction of a turn/river reveal's `live_len` branches that are consistent
 /// with a *pair* of hands: `(live_len − 4) / live_len`.
 ///
-/// The chance layer above enumerates every card not on the board, but for a
-/// given (hero, opponent) pair only `live_len − 4` of those branches carry
-/// value — the two colliding with the hero are skipped when accumulating, and
-/// the two colliding with the opponent were zeroed by [`masked_reach`].  The
-/// numerator is therefore a 45-term (turn) or 44-term (river) sum, and it must
-/// be divided by 45 or 44 rather than by the 49 or 48 branches walked.
+/// The walk enumerates every card not on the board, but for a given (hero,
+/// opponent) pair the four branches colliding with their cards carry no value.
+/// So the sum has 45 (turn) or 44 (river) terms and must be divided by that, not
+/// by the 49 or 48 branches walked.  Getting this wrong makes the whole metric
+/// read low, with no crash.
 ///
-/// **This has been wrong once.**  Dividing by the enumerated count instead
-/// shrinks every chance node by this rate, compounding down the tree, and the
-/// BR reads systematically low — the whole metric, quietly, with no crash.  The
-/// scalar oracle catches it, but that gate costs an hour; the unit tests below
-/// cost nothing, so check the arithmetic here first.
-///
-/// This is the turn/river twin of [`FLOP_CONSISTENT_RATE`](super::FLOP_CONSISTENT_RATE),
-/// which applies the identical correction one street earlier.  In sampled mode
-/// it is also the expected fraction of the `k` draws that land consistent, so
-/// one expression serves both and the sampled estimator stays anchored to the
-/// exact one.
+/// The turn/river twin of [`FLOP_CONSISTENT_RATE`].  In sampled mode it is also
+/// the expected fraction of the `k` draws that land consistent, so one
+/// expression serves both.
 fn consistent_rate(live_len: usize) -> f64 {
     (live_len - 4) as f64 / live_len as f64
 }

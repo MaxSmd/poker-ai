@@ -3,17 +3,18 @@
 //!
 //! Subcommands: `slumbot` (play a match), `chart` (print a strategy chart),
 //! `expl` (abstract-game exploitability of the **blueprint**), `lbr`
-//! (exploitability lower bound of the **live agent** by local best response —
-//! the only measurement here that exercises re-solving), `replay` (what the
-//! agent would do in logged spots — see `replay.rs`), `compact` (rewrite an
-//! older blueprint strategy file at about a fifth of its size — see
-//! `compact.rs`).
+//! (exploitability lower bound of the **live agent** by local best response),
+//! `duel` (two bots against each other on mirrored deals — see `duel.rs`),
+//! `river` (what the river re-solve gives away — see `river.rs`), `replay`
+//! (what the agent would do in logged spots — see `replay.rs`), `compact`
+//! (rewrite an older blueprint strategy file at about a fifth of its size —
+//! see `compact.rs`).
 //!
 //! ```text
 //! play slumbot [hands] [flags]
 //! play lbr     [hands] [--lbr-seed=S] [bot flags]
 //! play replay  --spots=SPOTS.jsonl --out=TRACE.jsonl [bot flags]
-//! play river   --log=HANDS.jsonl [--rivers=N] [bot flags]
+//! play river   --log=HANDS.jsonl [--rivers=N] [--out=PATH] [bot flags]
 //!
 //!   hands              number of hands to play (default 1000)
 //!   --data=DIR         artifact directory (default `data`): needs
@@ -38,26 +39,27 @@
 //!                      (BotConfig::resolve_desynced)
 //!   --no-continual     solve every decision unconstrained: no CFV gadget and
 //!                      no values carried between a hand's resolves
-//!   --river-trusting   the river re-solve as it was before 2026-12-22: rooted
-//!                      at our own decision, trusting the blueprint for which
-//!                      hands the opponent bets (BotConfig::river_from_reply)
+//!   --river-trusting   root the river re-solve at our own decision, trusting
+//!                      the blueprint for which hands the opponent bets
+//!                      (BotConfig::river_from_reply)
 //!   --no-river-gadget  the safe river solve without holding the opponent to
 //!                      its blueprint values (BotConfig::river_gadget)
 //!   --iters=N          CFR⁺ iterations per river resolve (default 1500)
 //!   --turn-iters=N     CFR⁺ iterations per turn/flop resolve (default 500)
-//!   --river-cap=N      raise cap inside a resolve, every street (default 3)
+//!   --river-cap=N      raise cap inside a resolve, every street (default 3);
+//!                      a bet we are facing does not count against it
 //!   --continuations=L  comma-separated turn/flop leaf pot scales, first 0.0
 //!                      (default 0.0,0.75,1.5,3.0; a single 0.0 = check-down)
 //!   --purify=X         drop action probabilities below X (default 0.1)
 //!   --search           flop and turn by depth-limited search with blueprint
-//!                      continuation strategies at the leaves (OFF by default;
-//!                      results in BotConfig::search);
-//!                      --no-search is still accepted
+//!                      continuation strategies at the leaves, range-vectorized
+//!                      Linear CFR (resolving::vector_search).  OFF by default,
+//!                      results in BotConfig::search; --no-search is still
+//!                      accepted
+//!   --no-search-flop   with --search: search the turn only
 //!   --threads=N        worker threads (default 16, or RAYON_NUM_THREADS):
 //!                      halle is shared, so never all of its cores
-//!   --search-ms=N      time per turn search in ms (default 2000): the search
-//!                      is range-vectorized Linear CFR (resolving::vector_search)
-//!                      (flop and turn; --no-search-flop: turn only)
+//!   --search-ms=N      time per turn search in ms (default 2000)
 //!   --search-flop-ms=N time per flop search in ms (default 6000)
 //!   --search-unsafe    search without the safety gadget (which lets each
 //!                      opponent hand take its on-policy blueprint value
@@ -104,7 +106,7 @@ const ABSTRACT_BB: u32 = 2;
 const ABSTRACT_SB: u32 = 1;
 
 /// The flags that configure the playing agent ([`build_bot`]) — shared by
-/// `slumbot` and `lbr`, which each add their own.
+/// every subcommand that plays it, each adding its own.
 const BOT_FLAGS: &[&str] = &[
     "data", "policy", "stack-bb", "cap", "no-resolve", "runout-sample", "no-continual", "iters", "turn-iters", "river-cap",
     "continuations", "purify", "opp-range-floor", "search", "no-search", "search-k", "search-bias",
@@ -303,37 +305,7 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
     check_search_flags(args);
     let stack_bb: u32 = flag(args, "stack-bb").unwrap_or(200);
     let cap = cap_flag(args);
-    let continuations: Vec<f64> = flag::<String>(args, "continuations")
-        .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect::<Vec<f64>>())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec![0.0, 0.75, 1.5, 3.0]);
-    let no_resolve = args.iter().any(|a| a == "--no-resolve");
-    let cfg = BotConfig {
-        resolve_river: !no_resolve,
-        river_iters: flag(args, "iters").unwrap_or(1_500),
-        turn_iters: flag(args, "turn-iters").unwrap_or(500),
-        river_cap: flag(args, "river-cap").unwrap_or(3),
-        continuations,
-        runout_sample: flag(args, "runout-sample").unwrap_or(64),
-        continual: !args.iter().any(|a| a == "--no-continual"),
-        resolve_desynced: !no_resolve,
-        river_from_reply: !args.iter().any(|a| a == "--river-trusting"),
-        river_gadget: !args.iter().any(|a| a == "--river-trusting" || a == "--no-river-gadget"),
-        purify: flag(args, "purify").unwrap_or(0.1),
-        opp_range_floor: strict_flag(args, "opp-range-floor").unwrap_or(0.0),
-        search: !no_resolve
-            && args.iter().any(|a| a == "--search")
-            && !args.iter().any(|a| a == "--no-search"),
-        search_ms: strict_flag(args, "search-ms").unwrap_or(2_000),
-        search_flop_ms: strict_flag(args, "search-flop-ms").unwrap_or(6_000),
-        search_safe: !args.iter().any(|a| a == "--search-unsafe"),
-        search_flop: !args.iter().any(|a| a == "--no-search-flop"),
-        search_continuations: strict_flag(args, "search-k").unwrap_or(4usize).clamp(1, 4),
-        search_bias: strict_flag(args, "search-bias").unwrap_or(5.0),
-        search_debug: args.iter().any(|a| a == "--search-debug"),
-        seed: flag(args, "seed").unwrap_or(1),
-    };
-
+    let cfg = bot_config(args);
     let (game, policy) = load_blueprint(args, dir, stack_bb, cap);
     let resolve_state = |on: bool, iters: u64| {
         if on {
@@ -363,9 +335,60 @@ fn build_bot(args: &[String], dir: &Path) -> Bot {
     Bot::new(game, policy, cfg)
 }
 
+/// The [`BotConfig`] the shared flags describe.
+fn bot_config(args: &[String]) -> BotConfig {
+    let continuations: Vec<f64> = flag::<String>(args, "continuations")
+        .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect::<Vec<f64>>())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![0.0, 0.75, 1.5, 3.0]);
+    let no_resolve = args.iter().any(|a| a == "--no-resolve");
+    BotConfig {
+        resolve_river: !no_resolve,
+        river_iters: flag(args, "iters").unwrap_or(1_500),
+        turn_iters: flag(args, "turn-iters").unwrap_or(500),
+        river_cap: flag(args, "river-cap").unwrap_or(3),
+        continuations,
+        runout_sample: flag(args, "runout-sample").unwrap_or(64),
+        continual: !args.iter().any(|a| a == "--no-continual"),
+        resolve_desynced: !no_resolve,
+        river_from_reply: !args.iter().any(|a| a == "--river-trusting"),
+        // The river gadget is a CFV gadget too, so `--no-continual` drops it.
+        river_gadget: !args
+            .iter()
+            .any(|a| a == "--river-trusting" || a == "--no-river-gadget" || a == "--no-continual"),
+        purify: flag(args, "purify").unwrap_or(0.1),
+        opp_range_floor: strict_flag(args, "opp-range-floor").unwrap_or(0.0),
+        search: !no_resolve
+            && args.iter().any(|a| a == "--search")
+            && !args.iter().any(|a| a == "--no-search"),
+        search_ms: strict_flag(args, "search-ms").unwrap_or(2_000),
+        search_flop_ms: strict_flag(args, "search-flop-ms").unwrap_or(6_000),
+        search_safe: !args.iter().any(|a| a == "--search-unsafe"),
+        search_flop: !args.iter().any(|a| a == "--no-search-flop"),
+        search_continuations: strict_flag(args, "search-k").unwrap_or(4usize).clamp(1, 4),
+        search_bias: strict_flag(args, "search-bias").unwrap_or(5.0),
+        search_debug: args.iter().any(|a| a == "--search-debug"),
+        seed: flag(args, "seed").unwrap_or(1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BOT_FLAGS, SWITCHES};
+    use super::{bot_config, BOT_FLAGS, SWITCHES};
+
+    /// `--no-continual` promises unconstrained solves, so it must also drop
+    /// the gadget a river's first solve takes from the blueprint; the
+    /// narrower river switch leaves the carry alone.
+    #[test]
+    fn no_continual_turns_every_gadget_off() {
+        let gadgets = |args: &[&str]| {
+            let cfg = bot_config(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            (cfg.continual, cfg.river_gadget, cfg.river_from_reply)
+        };
+        assert_eq!(gadgets(&[]), (true, true, true));
+        assert_eq!(gadgets(&["--no-continual"]), (false, false, true));
+        assert_eq!(gadgets(&["--no-river-gadget"]), (true, false, true));
+    }
 
     /// `SWITCHES` is a hand-kept subset of `BOT_FLAGS`: every switch must be
     /// a bot flag, and every bot flag `build_bot` reads by exact match

@@ -1,36 +1,22 @@
 //! Warm-starting subgame solvers from blueprint values.
 //!
-//! A resolving call has only a 2–5 s budget, so it should not start the subgame
-//! solver from a uniform strategy when the blueprint already has a reasonable
-//! strategy at those information sets.  Warm-starting seeds the predictive
-//! solver's regrets so its *first iterate* reproduces the blueprint, then lets
-//! CFR⁺ refine from there.  Empirically this reaches a target exploitability in
-//! noticeably fewer iterations than a cold start.
+//! Seeds the solver's regrets so its *first iterate* reproduces the blueprint
+//! instead of a uniform strategy, which reaches a target exploitability in fewer
+//! iterations.
 //!
-//! ## How the seed works
-//!
-//! CFR⁺ plays the regret-matching⁺ strategy `σ(a) ∝ [Z(a)]⁺`.  So if we want the
-//! solver's opening strategy to equal a blueprint `π`, we seed
+//! CFR⁺ plays `σ(a) ∝ [Z(a)]⁺`, so to open with a blueprint `π` we seed
 //!
 //! ```text
 //!   Z(a) = π(a) · scale          (all non-negative ⇒ σ(a) = π(a))
 //! ```
 //!
-//! `scale` is the *confidence* in the blueprint: it is the amount of prior regret
-//! mass the blueprint carries before the subgame solver starts accumulating its
-//! own.  A large scale makes the blueprint sticky (many iterations to move off
-//! it); a small scale lets the subgame overrule it within a few iterations.  A
-//! value on the order of the per-iteration counterfactual reach (here ~1) is a
-//! reasonable default — big enough to matter on iteration one, small enough that
-//! a few hundred iterations dominate it.
+//! `scale` is the *confidence* in the blueprint: the larger it is, the more
+//! iterations it takes to move off it.  A value on the order of the per-iteration
+//! counterfactual reach (here ~1) is a reasonable default.
 //!
-//! ## Key compatibility
-//!
-//! The seed is only meaningful if the blueprint is expressed over the *same*
-//! information sets the subgame exposes (same `info_key`).  In the full system
-//! the subgame is built to match the blueprint's abstraction, so this holds by
-//! construction; [`crate::validation::solver::predictive::PredictiveSolver::warm_start`]
-//! defensively ignores any key whose action count disagrees.
+//! The blueprint must use the *same* `info_key`s as the subgame;
+//! [`crate::validation::solver::predictive::PredictiveSolver::warm_start`]
+//! ignores any key whose action count disagrees.
 
 use std::collections::HashMap;
 

@@ -1,12 +1,7 @@
-//! CFR⁺ (Regret Matching⁺) — the resolver's fast full-traversal subgame solver.
+//! CFR⁺ (Regret Matching⁺) — the full-traversal subgame solver.
 //!
-//! The blueprint loop stays on sampled DCFR, but
-//! a depth-limited *subgame* is a near-two-player, full-traversal problem once
-//! folds collapse the active set, and there CFR⁺ converges far faster than
-//! vanilla CFR — with strong **last-iterate** behavior, so a 2–5 s resolving
-//! budget buys a well-resolved strategy rather than a half-solved one.  Keeping
-//! it in its own module enforces the rule that this regime must not leak
-//! into the sampled blueprint loop (where variance, not solver speed, binds).
+//! On a two-player subgame CFR⁺ converges far faster than vanilla CFR, with
+//! strong **last-iterate** behavior.
 //!
 //! ## The update (RM⁺ / CFR⁺)
 //!
@@ -21,15 +16,10 @@
 //!
 //! ## On the predictive (PCFR⁺) layer
 //!
-//! *Predictive* RM⁺ / PCFR⁺ adds an optimistic term
-//! (the previous instantaneous regret) to the strategy.  The naive form was
-//! tried here and **diverged/cycled on Leduc** under both alternating and
-//! simultaneous updates — a known instability of optimistic methods when the
-//! prediction is poorly scaled or stale across an opponent update.  CFR⁺ already
-//! delivers the fast, last-iterate convergence the resolver needs, so the
-//! predictive layer is deferred until it can be added with proper step-size
-//! control and validated to *beat* CFR⁺ here rather than regress it.  The
-//! per-info-set `prediction` accumulator is retained for that work.
+//! Adding the previous instantaneous regret as a prediction **diverges/cycles on
+//! Leduc** in its simple form, a known instability of optimistic methods.  CFR⁺
+//! is fast enough, so the predictive layer waits until it can be shown to *beat*
+//! CFR⁺ here; the per-info-set `prediction` accumulator is retained for that.
 
 use std::collections::HashMap;
 
@@ -85,19 +75,12 @@ impl<G: Game> PredictiveSolver<G> {
 
     /// **Warm-start** the regrets from a blueprint strategy.
     ///
-    /// RM⁺ plays `σ ∝ [Z]⁺`, so seeding `Z(a) = π(a) · scale` makes the solver's
-    /// *first-iterate* strategy equal to the blueprint `π` at every seeded info
-    /// set — the resolver then refines from the blueprint instead of from uniform,
-    /// which is the whole point of warm-starting a 2–5 s subgame solve.  `scale`
-    /// sets how much prior regret mass the blueprint carries: larger values make
-    /// the blueprint stickier (more iterations to move off it), smaller values let
-    /// the subgame solver overrule it sooner.  Only keys present in `seed_regrets`
-    /// are touched; everything else starts cold (uniform).
+    /// Seeding `Z(a) = π(a) · scale` makes the solver's *first iterate* equal the
+    /// blueprint `π` at every seeded info set; everything else starts uniform.
+    /// See [`crate::validation::resolving::warm_start`] for `scale`.
     ///
-    /// Keys must be in the subgame's own `info_key` space — i.e. the blueprint
-    /// must be expressed over the same information sets the subgame exposes (see
-    /// [`crate::validation::resolving::warm_start`]).  A seed whose action count does not match
-    /// the subgame's at that key is ignored, since it cannot be the same info set.
+    /// Keys must be in the subgame's own `info_key` space.  A seed whose action
+    /// count does not match the subgame's at that key is ignored.
     pub fn warm_start(&mut self, seed_regrets: HashMap<u64, Vec<f64>>) {
         for (key, regret) in seed_regrets {
             let n = regret.len();

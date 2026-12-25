@@ -21,7 +21,8 @@ impl GameState {
     /// In debug builds, validates that `Raise` actions use amounts from the
     /// action abstraction (or the exact all-in amount).  This prevents
     /// accidental game-theory violations from raw bet sizes bypassing the
-    /// blueprint abstraction.
+    /// blueprint abstraction.  A bet that is meant to be off the menu goes
+    /// through [`apply_real_action`](Self::apply_real_action).
     #[inline]
     pub fn apply_action(&mut self, action: Action) {
         // Debug-only: verify that Raise amounts come from the action abstraction.
@@ -35,7 +36,27 @@ impl GameState {
                 legal, self.to_act, self.street, self.current_bet, self.pot
             );
         }
+        self.apply_unchecked(action);
+    }
 
+    /// [`apply_action`](Self::apply_action) for an action a real opponent took,
+    /// whose size need not be in the action abstraction.  Debug builds check it
+    /// against the rules instead: at least the minimum raise, at most the stack.
+    pub fn apply_real_action(&mut self, action: Action) {
+        #[cfg(debug_assertions)]
+        if let Action::Raise(total_bet) = action {
+            let p = self.to_act as usize;
+            let (min, max) = (self.current_bet + self.min_raise, self.street_bets[p] + self.stacks[p]);
+            debug_assert!(
+                (min..=max).contains(&total_bet),
+                "apply_real_action: Raise({total_bet}) is outside the legal {min}..={max}"
+            );
+        }
+        self.apply_unchecked(action);
+    }
+
+    #[inline]
+    fn apply_unchecked(&mut self, action: Action) {
         // Debug-only chip conservation check: sum(stacks) + sum(total_committed)
         // must be invariant across every action.
         #[cfg(debug_assertions)]

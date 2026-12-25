@@ -11,18 +11,15 @@
 //! --search` is the search against the blueprint it searches from, and
 //! `--vs="--data=data/bp_3321"` pits two blueprints.
 //!
-//! **Why:** a 10k-hand Slumbot match takes a day and resolves ±30 bb/100,
-//! while the changes being tested are worth 5-10.  Here every deal is
-//! played twice with the bots swapped between seats (same holes, same
-//! board), so the cards' luck cancels between the two hands; the AIVAT
-//! chance correction of the Slumbot matches and both bots' own action-luck
-//! terms (both strategies are known here) are removed on top.  A pair is
-//! one sample: `bb/100` is A's mean per hand, the interval is over pairs.
+//! **Why:** a 10k-hand Slumbot match takes a day and resolves ±30 bb/100, while
+//! the changes being tested are worth 5-10.  Here every deal is played twice with
+//! the bots swapped between seats, so the cards' luck cancels, and the luck
+//! corrections of [`poker_ai::play::luck`] are applied on top.  A pair is one
+//! sample: `bb/100` is A's mean per hand, the interval is over pairs.
 //!
-//! Caveat: beating another bot is not being less exploitable — and the
-//! search assumes the blueprint plays on beyond its leaves, which against
-//! the blueprint itself holds exactly and flatters it.  A loss here is
-//! strong evidence; a win still wants Slumbot or `play expl` behind it.
+//! Caveat: beating another bot is not being less exploitable, and the search is
+//! flattered against its own blueprint, which it assumes beyond its leaves.  A
+//! loss here is strong evidence; a win still wants Slumbot or `play expl`.
 
 use std::io::Write as _;
 
@@ -213,12 +210,9 @@ fn visible(street: u8) -> usize {
 /// it (street separators appended when a street closes).
 ///
 /// Before every decision the actor's random stream restarts at a hash of
-/// the deal and the action string (common random numbers): in the mirrored
-/// hand the same seat with the same cards facing the same history draws the
-/// same numbers, so the pair diverges only where the bots' strategies do —
-/// without it two independent draws of the same mixed strategy split most
-/// pairs (paired results correlated −0.22 over 669 pairs, ±70 bb/100 at
-/// 1300 hands, no better than unpaired).
+/// the deal and the action string (common random numbers), so the two hands
+/// of a pair diverge only where the bots' strategies do.  With independent
+/// draws, pairing was no better than not pairing (`docs/measurements.md`).
 fn play_hand(bots: &mut [Bot; 2], a_pos: u8, deal: &Deal, deal_id: u64) -> Result<Hand, String> {
     let pos_of = [a_pos, 1 - a_pos];
     let mut states = [

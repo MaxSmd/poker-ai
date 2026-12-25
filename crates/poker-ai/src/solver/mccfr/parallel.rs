@@ -17,25 +17,13 @@ use crate::util::rng::{sample_index, splitmix_stream, xorshift_next_unit};
 impl<G: Game> Mccfr<G> {
     // ── Parallel (batched) training ──────────────────────────────────────────
     //
-    // The cloud burst needs the CFR loop parallelized lock-free so the
-    // rented cores aren't idle on a memory-bound workload.  The shared regret
-    // store makes naive parallel updates a data race, so the scheme here is
-    // **mini-batch MCCFR**: a batch of independent iterations runs in parallel,
-    // each reading the same start-of-batch strategy snapshot (read-only, hence
-    // lock-free) and writing its regret/strategy contributions into a private
-    // [`Delta`]; the deltas are then merged into the master store in fixed
-    // iteration order (so the result is deterministic for a fixed seed + batch).
+    // **Mini-batch MCCFR**: the iterations of a batch run in parallel, each reading
+    // the same start-of-batch strategy and baseline (read-only, hence lock-free)
+    // and writing into a private [`Delta`]; the deltas are merged in iteration
+    // order, so the result is deterministic for a fixed seed and batch size.
     //
-    // The trade-off is staleness: within a batch every iteration sees the same
-    // strategy, so a large batch is more parallel but converges per-iteration a
-    // little slower.  Modest batches recover most of the speed-up with no
-    // material convergence loss.
-    //
-    // The **VR-MCCFR baseline is supported** here (the headline variance
-    // lever, which the cloud-burst path needs): workers read the start-of-batch
-    // baseline snapshot as the control variate and emit per-(info set, action)
-    // target deltas that are merged as EMA steps in iteration order, so the result
-    // stays deterministic.  Optimistic and pruning remain serial-only — they
+    // The trade-off is staleness: a larger batch is more parallel but converges a
+    // little slower per iteration.  Optimistic and pruning are serial-only — they
     // compose poorly with batch staleness and were inert on push/fold.
 
     /// Train with `total_iters` iterations, running `batch` iterations in

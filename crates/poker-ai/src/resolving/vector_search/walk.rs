@@ -43,8 +43,8 @@ pub(super) struct Chance {
 
 /// The combos of one board prefix grouped by card bucket.  Hands in a
 /// bucket share every blueprint row, so a walk node looks each bucket up
-/// once; grouping once per runout replaced a hash map per walk node that
-/// cost a tenth of a flop iteration.
+/// once; grouping once per runout avoids a hash map per walk node, a tenth
+/// of a flop iteration.
 struct Classes {
     /// Class of every combo.
     of: Vec<u16>,
@@ -71,8 +71,8 @@ impl Classes {
 type Lane = [f64; CONTINUATIONS];
 
 /// The opponent's reach in a rest-of-hand walk, over the hands that can
-/// still be there (compact: the 1326-wide vectors this replaced spent a
-/// quarter of a flop iteration allocating and zeroing).
+/// still be there.  Compact, because allocating and zeroing 1326-wide
+/// vectors takes a quarter of a flop iteration.
 struct OppReach {
     hands: Vec<u16>,
     /// Reach on each of the opponent's continuations, parallel to `hands`.
@@ -201,19 +201,16 @@ impl<P: ContinuationPolicy> Search<'_, P> {
         out
     }
 
-    /// The exact rest of the hand from `gs` with both seats on their
-    /// continuation strategies: seat `p`'s value for each of `mine` on each
-    /// of its continuations, against the opponent reach `opp` split by the
-    /// opponent's continuations.  Linear in the opponent reach, so the
-    /// opponent's continuations ride down together and only add up at the
+    /// The exact rest of the hand from `gs` with both seats on their continuation
+    /// strategies: seat `p`'s value for each of `mine` on each of its
+    /// continuations, against the opponent reach `opp`.  Linear in that reach, so
+    /// the opponent's continuations ride down together and only add up at the
     /// terminals.
     ///
-    /// `own[i]` bounds `mine[i]`'s probability of having played to here since
-    /// the leaf (its likeliest continuation's).  Below our own action only
-    /// the hands that still get there with probability above
-    /// [`VectorSearchConfig::prune`] go on, and below the opponent's only
-    /// those keeping more than that share of their leaf reach; at `prune` 0
-    /// that drops only hands weighted by zero, which is exact.
+    /// `own[i]` bounds the probability that `mine[i]` played to here since the
+    /// leaf.  Hands (ours by that bound, the opponent's by their share of leaf
+    /// reach) are dropped once below `VectorSearchConfig::prune`; at 0 that drops
+    /// only hands weighted by zero, which is exact.
     #[allow(clippy::too_many_arguments)]
     fn walk(
         &self,

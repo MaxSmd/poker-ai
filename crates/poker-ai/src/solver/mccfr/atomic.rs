@@ -1,34 +1,19 @@
 //! Lock-free atomic training for the SoA blueprint solver — the many-core path.
 //!
-//! ## Why this exists
+//! The deterministic mini-batch scheme (`SoaMccfr::train_parallel`) tops out at
+//! ~7 effective cores on a 64-core server: iterations take microseconds, so
+//! batch dispatch and the serial delta merge dominate.  Here worker threads
+//! claim iteration numbers from a shared counter and update the regret table
+//! **in place** with per-slot compare-and-swap — no deltas, merge or barriers.
+//! CFR tolerates the slightly stale values racing threads read (Pluribus trains
+//! the same way).
 //!
-//! The deterministic mini-batch scheme ([`SoaMccfr::train_parallel`]) tops out
-//! around ~7 effective cores on a 64-core server: each external-sampling
-//! iteration is only microseconds of work on these betting trees, so per-batch
-//! dispatch plus the **serial** in-iteration-order delta merge dominate
-//! (measured on the first real server run).  This module removes both: worker
-//! threads claim iteration numbers from a shared counter and update the flat
-//! regret table **in place** with per-slot compare-and-swap — no deltas, no
-//! merge, no barriers.  This is the standard large-scale CFR design
-//! (Pluribus-style "Hogwild" updates): regret updates commute approximately,
-//! and CFR is robust to the slightly stale values racing threads read.
+//! The price is **bit-determinism**: runs with the same seed differ in the last
+//! bits unless single-threaded.  So this path is validated by converging to the
+//! same solution within tolerance (`atomic_converges_like_the_serial_soa`).
 //!
-//! ## What is traded away
-//!
-//! **Bit-determinism.**  Thread interleaving changes float update order, so two
-//! runs with the same seed differ in the last bits (a single-threaded run is
-//! still reproducible).  The deterministic paths (`train`, `train_parallel`)
-//! are untouched and remain the correctness reference; this path is validated
-//! the same way the SoA store itself was — by converging to the same solution
-//! within tolerance (`atomic_converges_like_the_serial_soa`), not by
-//! bit-equality.  Checkpoints remain exact snapshots of whatever state the run
-//! reached.
-//!
-//! ## Memory ordering
-//!
-//! All atomics are `Relaxed`: every slot is an independent accumulator with no
-//! cross-location invariant, and the algorithm tolerates stale reads by
-//! design.  Exclusive `&mut RegretTable` is held for the whole run (see
+//! All atomics are `Relaxed`: every slot is an independent accumulator.
+//! `&mut RegretTable` is held for the whole run (see
 //! [`RegretTable::atomic_parts`]), so no non-atomic access can race.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -154,7 +139,7 @@ impl AtomicTable<'_> {
 
     /// The opponent's average-strategy accumulation (`weight · σ(a)` per slot,
     /// stochastically rounded into the `f32` sum — see
-    /// [`sr_add_with`](crate::solver::regret_table::sr_add_with)).
+    /// [`sr_add_with`]).
     ///
     /// The uniform draw is taken **outside** the compare-and-swap, so a
     /// contended retry re-rounds against the value it actually lost to rather

@@ -1,37 +1,24 @@
 //! Throughput of every MCCFR training path, on a realistic blueprint tree.
 //!
-//! These are **measurements, not gates**.  They lived as `#[ignore]`d tests
-//! until it became clear that was a category error: "is path A faster than path
-//! B" has no correct answer, only a machine-dependent one.  On a thermally
-//! limited laptop the assertion fails when the chip throttles — which is not a
-//! regression, and worse, it fires while competing for cores with whatever else
-//! the test harness is running.  A benchmark belongs here, run deliberately, on
-//! an idle machine.
+//! **Measurements, not gates**: which path is faster depends on the machine.  Run
+//! it on an idle one.
 //!
-//! Two comparisons:
-//!
-//!  1. **Cursor vs clone** on the `HashMap` solver.  `Game::apply` clones a
-//!     child per node, dragging `poker_core`'s pre-allocated `UndoStack` with it
-//!     — a heap allocation at every tree node.  `CursorGame` walks one state in
-//!     place with apply/undo.  The two are proven *bit-identical* by the test
-//!     suite, so nodes/sec is a fair ratio; this measures what that buys.
+//!  1. **Cursor vs clone** on the `HashMap` solver: what walking one state in
+//!     place saves over cloning a child per node.  The two are *bit-identical*,
+//!     so nodes/sec is a fair ratio.
 //!  2. **Serial vs batched-parallel vs atomic** on the flat SoA solver, over a
-//!     fully-indexed tree — the parallel-scaling result.
+//!     fully-indexed tree.
 //!
-//! The abstraction is [`BucketMap::full_coverage_mod`], a synthetic
-//! total-coverage fixture: strategically meaningless, but it gives the dense
-//! index no holes, which is all a throughput measurement needs.  Turn/river
-//! coverage maps are ~280 MB, so this wants release and some RAM headroom.
+//! The abstraction is [`BucketMap::full_coverage_mod`], a synthetic fixture.
+//! Turn/river maps are ~280 MB, so this wants release and some RAM headroom.
 //!
-//! The SoA arm comes in two sizes, because they measure different machines:
+//! The SoA arm comes in two sizes:
 //!
-//! * `all` — a 20 bb tree whose whole regret table fits in cache.  This is the
-//!   traversal's *arithmetic*: engine, action menus, sampling.
+//! * `all` — a 20 bb tree whose regret table fits in cache: the traversal's
+//!   *arithmetic*.
 //! * `big` — a 100 bb tree with a 340 MB table (9.5 M info sets), far out of
-//!   cache.  This is the regime the real blueprint trains in, where the cost
-//!   of a node is mostly the memory it touches — and an optimization that
-//!   looks free on the small tree (or pointless on it) can be worth 30% here.
-//!   Judge anything aimed at blueprint training speed on this one.
+//!   cache, where a node costs mostly the memory it touches.  The real blueprint
+//!   trains in this regime, so judge training speed on this one.
 //!
 //!   cargo run --release --example bench_train_paths            # cursor arm only
 //!   cargo run --release --example bench_train_paths -- all     # + SoA, in-cache tree

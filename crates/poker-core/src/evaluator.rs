@@ -11,22 +11,15 @@
 //!   4 = Straight,       3 = Three of a Kind, 2 = Two Pair, 1 = One Pair,
 //!   0 = High Card.
 //!
-//! ## Performance
-//! `evaluate_5` avoids sorting by building a 13-element rank-frequency table
-//! and a 13-bit rank bitmask in a single pass.  Straight detection uses a
-//! precomputed table of the 10 possible 5-card straight patterns, avoiding the
-//! sort-then-gap-check approach.
-//!
-//! `evaluate_7` directly evaluates all 7 cards without calling `evaluate_5`
-//! 21 times.  It builds the rank-frequency and per-suit rank-bitmask tables
-//! once, then derives the best hand category in O(1) table lookups.  This is
-//! significantly faster than the previous C(7,5)=21 subset approach.
+//! `evaluate_5` builds a 13-element rank-frequency table and a 13-bit rank
+//! bitmask in one pass and needs no sorting; straights come from a table of the
+//! 10 possible patterns.  `evaluate_7` does the same over all 7 cards directly
+//! instead of calling `evaluate_5` on each of the C(7,5) = 21 subsets.
 
 /// Precomputed lookup table: the 10 possible 5-card straight patterns.
 /// Each entry is `(rank_bitmask, top_rank)`.  The wheel (A-2-3-4-5) is
 /// represented with the ace bit set at position 12 and the 2-5 bits at 0-3.
-/// The "top rank" for the wheel is 3 (five-high), matching the original
-/// `straight_top` logic.
+/// The "top rank" for the wheel is 3 (five-high).
 const STRAIGHT_TABLE: [(u16, u8); 10] = [
     (0b1_1111_0000_0000, 12), // A-K-Q-J-T
     (0b0_1111_1000_0000, 11), // K-Q-J-T-9
@@ -102,15 +95,10 @@ pub(crate) fn make_hand(cat: u8, r1: u8, r2: u8, r3: u8, r4: u8, r5: u8) -> u32 
 
 /// Classify the best non-flush hand from a rank-frequency table.
 ///
-/// Shared by both the reference evaluator and the LUT evaluator so the
-/// non-flush classification logic lives in exactly one place.  Handles all
-/// categories from quads down through high card.
+/// Shared by the reference evaluator and the LUT evaluator.
 ///
 /// `freq`      – 13-element rank frequency histogram.
 /// `rank_bits` – 13-bit mask of ranks present (bit `r` set iff `freq[r] > 0`).
-///               Callers computing both fields in the same loop should pass it
-///               in; callers that only have `freq` can build it with the
-///               one-liner `freq.iter().enumerate().filter(|(_,&f)| f>0).fold(0u16, |b,(r,_)| b | 1<<r)`.
 #[inline]
 pub(crate) fn best_non_flush_rank(freq: &[u8; 13], rank_bits: u16) -> u32 {
     let mut quad_rank = 0u8;
@@ -175,8 +163,8 @@ pub(crate) fn best_non_flush_rank(freq: &[u8; 13], rank_bits: u16) -> u32 {
 
 /// Evaluate a 5-card hand.  Returns a rank where higher is better.
 ///
-/// Uses a single-pass rank-frequency table and bitmask straight detection to
-/// avoid the sort required by the previous implementation.
+/// Uses a single-pass rank-frequency table and bitmask straight detection, so
+/// the cards need no sorting.
 #[inline]
 pub fn evaluate_5(cards: &[u8; 5]) -> u32 {
     let mut freq = [0u8; 13];

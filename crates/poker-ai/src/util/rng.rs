@@ -1,15 +1,10 @@
 //! Shared deterministic PRNG and distribution sampling.
 //!
-//! A seeded `xorshift64*` generator — small, fast, and reproducible, so the
-//! solver, evaluators, and clustering all draw the same way without a `rand`
-//! dependency.  The math here is the single source of truth previously
-//! copy-pasted across `mccfr`, `clustering`, the agent, and the test helpers.
-//!
-//! Two other generators live here too, each kept bit-for-bit because seeded
-//! results elsewhere depend on its exact stream: SplitMix64 (per-iteration
-//! MCCFR streams, `vector_br`'s board sampling) and plain `xorshift64` (LBR's
-//! deals).  Changing any of them silently makes new runs incomparable with
-//! old ones at the same seed.
+//! A seeded `xorshift64*` generator, so the solver, evaluators and clustering all
+//! draw the same way without a `rand` dependency.  Two others live here too:
+//! SplitMix64 (per-iteration MCCFR streams, `vector_br`'s board sampling) and
+//! plain `xorshift64` (LBR's deals).  Changing any of them silently makes new
+//! runs incomparable with old ones at the same seed.
 
 /// One `xorshift64*` step: advance `state` and return the scrambled `u64`.
 #[inline]
@@ -116,8 +111,7 @@ mod tests {
     /// The first draws of every generator, pinned.  Seeded results across the
     /// crate (training runs, LBR matches, `vector_br` board samples) are only
     /// comparable while these streams stay bit-for-bit the same, so a change
-    /// here must be deliberate.  The expected values were computed from the
-    /// inline copies these functions replaced.
+    /// here must be deliberate.
     #[test]
     fn streams_are_pinned() {
         // Units are 53-bit integers over 2⁵³, so scaling back up is exact.

@@ -1,20 +1,13 @@
 //! Regret-Based Pruning sensitivity: what `(θ, K)` costs and what it saves.
 //!
 //! RBP skips actions whose regret has stayed below `θ` for `K` consecutive
-//! visits.  The saving is node visits; the risk is convergence, and the risk is
-//! **not symmetric** — a θ that is too shallow prunes actions that belong to a
-//! *mixed* equilibrium support, and the strategy converges to the wrong thing
-//! while still looking like it converged.  That is why this sweep exists: θ has
-//! to be deep relative to the game's regret scale, and "deep" is a property of
-//! the game, not a universal constant.
+//! visits.  The risk is that a θ that is too shallow prunes actions belonging to
+//! a *mixed* equilibrium, and the strategy converges to the wrong thing.  How
+//! deep is deep enough depends on the game's regret scale, hence the sweep.
 //!
-//! Leduc is the right test bed because its equilibrium is genuinely mixed, so a
-//! bad θ shows up as exploitability rather than as a crash.  Read the two
-//! columns together: node savings only count if exploitability held.
-//!
-//! A sweep is an experiment, not a gate — it answers "which θ should I use",
-//! which has no pass/fail.  It ran as an `#[ignore]`d test until that stopped
-//! being a useful thing to run on a schedule.
+//! Leduc's equilibrium is genuinely mixed, so a bad θ shows up as
+//! exploitability.  Read the two columns together: node savings only count if
+//! exploitability held.
 //!
 //!   cargo run --release --example bench_rbp
 

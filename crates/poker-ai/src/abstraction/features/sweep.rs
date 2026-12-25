@@ -1,13 +1,10 @@
 //! All-hands-at-once board sweeps — the offline build's and the resolver's
 //! hot path.
 //!
-//! On a fixed board every hole's equity comes from ONE `O(n log n)` pass: rank
-//! each of the 1326 combos once, sort, then sweep in rank tiers carrying a
-//! running count of weaker combos plus a per-card tally, so each hero's
-//! beaten-opponent count is three subtractions.  That replaces a per-hand
-//! `O(n²)` enumeration (~1.07M evaluations for one board) and is *exact*, not
-//! sampled.  [`PreparedShowdown`] and [`PreparedRunout`] hoist the sort out of
-//! the iteration loop so a CFR resolve re-sorts nothing.
+//! On a fixed board every hole's equity comes from ONE exact `O(n log n)` pass:
+//! rank and sort the 1326 combos, then sweep in rank tiers with a running count
+//! of weaker combos plus a per-card tally.  [`PreparedShowdown`] and
+//! [`PreparedRunout`] keep the sorted order, so a CFR resolve re-sorts nothing.
 
 use rayon::prelude::*;
 
@@ -21,11 +18,9 @@ use super::combo_index;
 /// `out[combo_index(a, b)]` receives `P(win) + 0.5·P(tie)` for each of the 1081
 /// holes that avoid the board; combos that use a board card are left as `NaN`.
 ///
-/// Each combo is ranked once; sorting by rank, a single sweep keeps a running
-/// count of strictly-weaker combos plus a per-card tally, so for hero `{a, b}`
-/// the opponents it beats are `weaker_total − weaker_with_a − weaker_with_b`
-/// (the only combo holding both `a` and `b` is the hero itself, so there is no
-/// double-count to add back).
+/// For hero `{a, b}` the opponents it beats are
+/// `weaker_total − weaker_with_a − weaker_with_b`: the only combo holding both
+/// cards is the hero itself, so there is no double-count to add back.
 pub fn board_equities(board: [u8; 5], out: &mut [f32; 1326]) {
     out.fill(f32::NAN);
     let mut used = 0u64;
@@ -86,8 +81,8 @@ pub fn board_equities(board: [u8; 5], out: &mut [f32; 1326]) {
 }
 
 /// Reach-weighted river showdown **counterfactual values** for every hero combo
-/// on a complete `board` — the vectorized terminal of public-tree CFR (finding
-/// #2).  `opp_reach[o]` is the opponent's reach probability for combo `o`;
+/// on a complete `board` — the vectorized terminal of public-tree CFR.
+/// `opp_reach[o]` is the opponent's reach probability for combo `o`;
 /// `out[h]` becomes the hero's net-chip value if both reach the showdown with
 /// `half_pot` chips each at risk:
 ///
@@ -95,13 +90,10 @@ pub fn board_equities(board: [u8; 5], out: &mut [f32; 1326]) {
 /// out[h] = half_pot · Σ_o opp_reach[o] · (+1 win / 0 tie / −1 lose)
 /// ```
 ///
-/// This is exactly [`board_equities`] with unit opponent counts replaced by
-/// reach weights — one O(n log n) sort + sweep over all 1081 combos instead of
-/// the 1326×1326 pairwise showdown.  **Card removal (blockers) is automatic**:
-/// the `below[a]/below[b]` / `card[a]/card[b]` subtractions drop every opponent
-/// combo that shares a card with the hero (or the board), so a one-hot
-/// `opp_reach` reproduces [`hand_vs_hand_equity`](super::hand_vs_hand_equity) and a uniform one reproduces
-/// `board_equities`.  Hero combos that use a board card are left `0.0`.
+/// This is [`board_equities`] with opponent counts replaced by reach weights.
+/// **Card removal is automatic**: the per-card subtractions drop every opponent
+/// combo that shares a card with the hero or the board.  Hero combos that use a
+/// board card are left `0.0`.
 pub fn board_cfvs(board: [u8; 5], opp_reach: &[f64; 1326], half_pot: f64, out: &mut [f64; 1326]) {
     out.fill(0.0);
     PreparedShowdown::new(board).accumulate(opp_reach, half_pot, out);
@@ -237,20 +229,13 @@ impl PreparedShowdown {
     }
 }
 
-/// Every board completion of a fixed **incomplete** board (turn or flop), each
-/// pre-sorted as a [`PreparedShowdown`] — the reusable structure behind
-/// [`board_runout_cfvs`].
+/// Every board completion of a fixed **incomplete** board (48 on the turn,
+/// C(49, 2) = 1176 on the flop), each pre-sorted as a [`PreparedShowdown`].
 ///
-/// Built once per resolve; a subgame's every depth-cut leaf shares the same
-/// board, so the whole solve reuses this one table across all iterations and all
-/// leaves, replacing an evaluate+sort pass *per completion per leaf per
-/// iteration* with a linear sweep over precomputed ranks.  A turn board (one
-/// missing card) enumerates 48 river completions; a flop board (two missing)
-/// enumerates C(49, 2) = 1176 turn+river completions.
-///
-/// [`evaluate`](Self::evaluate) additionally hoists the reach denominators out
-/// of the completion loop — they are rank-free, so the completions share all but
-/// an O(52) correction (1.45× on the turn-checkdown resolve, measured).
+/// Built once per resolve and shared by all its depth-cut leaves and
+/// iterations, so evaluating one is a linear sweep.
+/// [`evaluate`](Self::evaluate) also hoists the reach denominators out of the
+/// completion loop, since completions share all but an O(52) correction.
 pub struct PreparedRunout {
     completions: Vec<PreparedShowdown>,
     /// The card(s) each completion adds to the partial board, parallel to
@@ -358,32 +343,17 @@ impl PreparedRunout {
     /// [`evaluate`](Self::evaluate) over a **sample** of `sample` completions
     /// instead of all of them, rescaled so the estimate stays unbiased.
     ///
-    /// ## Why sampling is nearly free here
+    /// A flop leaf has 1176 completions against ONE for a river leaf.  But a
+    /// resolve does not need each *iteration's* leaf value to be exact, only the
+    /// **average strategy**, which integrates over every iteration: 500
+    /// iterations at `sample = 32` still see every completion many times.
     ///
-    /// The completion loop is the resolver's hot spot: a turn leaf costs 48 tier
-    /// walks and a flop leaf 1176, against ONE for a river leaf. That is the
-    /// whole reason a flop resolve costs ~14× a turn one and ~350× a river one
-    /// per iteration — 735 identical tree nodes, 1176× the leaf work.
+    /// `round` advances the window, so successive iterations see disjoint samples
+    /// and sweep the whole set every `ceil(n / sample)` rounds.  Systematic, not
+    /// random: deterministic and independent of the thread schedule.
     ///
-    /// But a resolve does not need each *iteration's* leaf value to be exact —
-    /// it needs the **average strategy** to converge, and that integrates over
-    /// every iteration. Total leaf work across a resolve is `iters × sample`,
-    /// so 500 iterations at `sample = 32` performs 16 000 tier walks per leaf:
-    /// less work than one exact pass at 500 iterations by 36×, yet the averaged
-    /// strategy has still seen *more* completions than the 1176 that exist.
-    /// The per-iteration estimate gets noisier; the artifact you deploy does
-    /// not. This is the same chance-sampling the trainer's external-sampling
-    /// MCCFR already relies on, applied at the runout rather than at the deal.
-    ///
-    /// `round` advances the window, so successive iterations see disjoint
-    /// samples and the schedule sweeps the whole completion set every
-    /// `ceil(n / sample)` rounds rather than resampling the same subset. It is
-    /// systematic sampling, not random: fully deterministic, independent of the
-    /// thread schedule, and identical across machines.
-    ///
-    /// Callers that need the exact expectation — CFV extraction, which runs
-    /// once per resolve rather than once per iteration — should use
-    /// [`evaluate`](Self::evaluate) and pay for it there, where it is affordable.
+    /// Callers that need the exact expectation, like CFV extraction, should use
+    /// [`evaluate`](Self::evaluate).
     pub fn evaluate_sampled(
         &self,
         opp_reach: &[f64; 1326],
@@ -394,10 +364,10 @@ impl PreparedRunout {
     ) {
         let n = self.completions.len();
         // `0` is the callers' "exact" sentinel (`VectorCfr::runout_sample`,
-        // `BotConfig::runout_sample`), so it must mean *every* completion — not
-        // one.  Clamping instead of mapping here silently turned every exact
-        // resolve into a 1-completion sample, which read as a strategy
-        // regression rather than an arithmetic one.
+        // `BotConfig::runout_sample`), so it must mean *every* completion.
+        // Clamping it to 1 would silently turn every exact resolve into a
+        // 1-completion sample, which reads as a strategy regression rather
+        // than an arithmetic one.
         let sample = if sample == 0 { n } else { sample.min(n) };
 
         // The reach denominators are rank-free, so they are *not* per-completion
@@ -442,8 +412,8 @@ impl PreparedRunout {
 
         // `live_per_pair` normalizes a full sweep; a sample of `sample`-in-`n`
         // carries `sample / n` of that mass, so scaling back up by `n / sample`
-        // leaves the estimator unbiased.  At `sample == n` this is exactly the
-        // old divisor.
+        // leaves the estimator unbiased.  At `sample == n` this is plain
+        // `live_per_pair`.
         let scale = n as f64 / (self.live_per_pair * sample as f64);
         for o in out.iter_mut() {
             *o *= scale;
@@ -512,19 +482,16 @@ impl PreparedRunout {
 /// the check-down leaf value for **turn** (one-card) and **flop** (two-card)
 /// subgame resolving.
 ///
-/// `board` holds the known cards with trailing [`NO_CARD`](poker_core::state::NO_CARD) slots; `opp_reach` is
-/// the opponent range in [`combo_index`] ordering, `half_pot` the stake at
-/// showdown (bb).  For each board completion the exact showdown CFV
-/// [`board_cfvs`] is accumulated, then divided by the number of completions a
-/// compatible (hero, opp) pair leaves live — `44` on the turn, `C(45, 2) = 990`
-/// on the flop.  Completions colliding with the hero's own cards contribute zero
-/// (`board_cfvs` never writes a blocked hero combo), so summing over *all*
-/// completions and dividing by that count is exact: it reproduces
-/// `Σ_g π(g)·(eq(h,g) − ½)·pot`, the value the explicit
-/// [`CheckdownLeafEval`](crate::validation::resolving::leaf_eval) oracle scores there.
+/// `board` holds the known cards with trailing
+/// [`NO_CARD`](poker_core::state::NO_CARD) slots; `opp_reach` is the opponent
+/// range in [`combo_index`] ordering, `half_pot` the stake at showdown (bb).  The
+/// showdown CFVs ([`board_cfvs`]) of all completions are summed and divided by
+/// the number a compatible (hero, opp) pair leaves live: `44` on the turn,
+/// `C(45, 2) = 990` on the flop.  That is exact, because completions colliding
+/// with a hand contribute zero, and equals the
+/// [`CheckdownLeafEval`](crate::validation::resolving::leaf_eval) oracle's value.
 ///
-/// This convenience wrapper rebuilds the sort each call; the hot resolve path
-/// builds a [`PreparedRunout`] once and calls [`PreparedRunout::evaluate`].
+/// Rebuilds the sort on each call; the hot path builds a [`PreparedRunout`] once.
 pub fn board_runout_cfvs(board: [u8; 5], opp_reach: &[f64; 1326], half_pot: f64, out: &mut [f64; 1326]) {
     PreparedRunout::new(board).evaluate(opp_reach, half_pot, out);
 }
@@ -533,8 +500,7 @@ pub fn board_runout_cfvs(board: [u8; 5], opp_reach: &[f64; 1326], half_pot: f64,
 /// `board` (length 3 or 4) — or the scalar river equity (length 5) — built by
 /// running [`board_equities`] over every runout.  Returned row-major: row
 /// `combo_index(a, b)` is a `bins`-bucket histogram summing to 1 (zeros for
-/// holes that use a board card).  This is the exact, low-noise replacement for
-/// the Monte-Carlo rollouts the offline build originally used.
+/// holes that use a board card).
 pub fn board_histograms(board: &[u8], bins: usize) -> Vec<f32> {
     assert!((3..=5).contains(&board.len()), "board must have 3–5 cards");
     let mut used = 0u64;
@@ -651,8 +617,8 @@ mod runout_denominator_tests {
         check_restriction(board);
     }
 
-    /// End to end: `evaluate` (hoisted denominators) must agree with the
-    /// per-completion `accumulate` it replaced, to well inside f64 noise.
+    /// End to end: `evaluate` (hoisted denominators) must agree with summing
+    /// `accumulate` per completion, to well inside f64 noise.
     #[test]
     fn evaluate_matches_per_completion_accumulate() {
         let board = [make_card(12, 0), make_card(11, 1), make_card(4, 2), make_card(2, 3), NO_CARD];
@@ -677,15 +643,10 @@ mod runout_denominator_tests {
 
     /// **The correctness claim behind runout sampling.**
     ///
-    /// The schedule is systematic, so consecutive rounds take disjoint windows
-    /// of the shuffled order; when `sample` divides the completion count, one
-    /// full cycle of `n / sample` rounds tiles the set exactly once. Averaging
-    /// that cycle must therefore reproduce the exact sweep to f64 noise — which
-    /// is what makes the estimator unbiased rather than merely close.
-    ///
-    /// If this fails, the `n / sample` rescaling in `evaluate_sampled` is wrong
-    /// and every sampled resolve is quietly mis-scaled — a bug that would look
-    /// like a strategy problem, not an arithmetic one.
+    /// When `sample` divides the completion count, one full cycle of
+    /// `n / sample` rounds tiles the set exactly once, so averaging it must
+    /// reproduce the exact sweep to f64 noise.  If this fails, every sampled
+    /// resolve is quietly mis-scaled, which looks like a strategy problem.
     #[test]
     fn sampled_runout_averages_to_the_exact_sweep_over_one_cycle() {
         // A turn board: 48 completions, so 8 divides the set into 6 windows.
@@ -715,22 +676,9 @@ mod runout_denominator_tests {
 
     /// Sampling noise must be a **knob**, not a cliff: a bigger sample has to
     /// mean a closer estimate, monotonically, or `runout_sample` is not
-    /// something a caller can trade against latency.
-    ///
-    /// Measured RMS deviation from the exact sweep for one round on a 48-
-    /// completion turn board, as a percentage of the value scale:
-    ///
-    /// ```text
-    ///    4/48   11.8%      16/48   4.7%
-    ///    8/48    9.2%      24/48   3.4%
-    ///   12/48    7.1%      48/48   0.0%
-    /// ```
-    ///
-    /// Those are per-*iteration* errors, and they are large on purpose — the
-    /// point of sampling is that CFR averages them away across iterations, which
-    /// `sampled_runout_averages_to_the_exact_sweep_over_one_cycle` pins. What
-    /// this test guards is that the trade stays legible: pay more completions,
-    /// get a better estimate.
+    /// something a caller can trade against latency.  One round is off by about
+    /// 12% of the value scale at 4 of 48 completions and 3% at 24
+    /// (`docs/measurements.md`); CFR averages that away.
     #[test]
     fn sampling_noise_falls_monotonically_with_sample_size() {
         let board = [make_card(12, 0), make_card(11, 1), make_card(4, 2), make_card(2, 3), NO_CARD];
@@ -781,12 +729,11 @@ mod runout_denominator_tests {
         let scale = direct.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1.0);
         assert!(worst < 1e-9 * scale, "the exact path drifted: {worst} (scale {scale})");
 
-        // `sample = 0` is the "exact" sentinel every caller passes down.  An
-        // earlier version clamped it to 1 instead of mapping it to `n`, turning
-        // every supposedly-exact resolve into a one-completion sample — which
-        // surfaced only as a turn resolve missing an exploitability bound by
-        // 35%, i.e. as a strategy bug.  Pin the sentinel directly, at every
-        // round, so it cannot regress silently again.
+        // `sample = 0` is the "exact" sentinel every caller passes down.
+        // Clamping it to 1 instead of mapping it to `n` would make every
+        // supposedly-exact resolve a one-completion sample, and surface only as
+        // a strategy bug (a turn resolve missing an exploitability bound by
+        // 35%).  Pin the sentinel directly, at every round.
         for round in [0u64, 1, 7, 1000] {
             let mut sentinel = [0.0; 1326];
             runout.evaluate_sampled(&reach, 3.25, &mut sentinel, round, 0);

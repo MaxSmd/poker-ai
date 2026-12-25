@@ -18,12 +18,10 @@
 //!
 //! ## Why it matters beyond Kuhn
 //!
-//! Leduc has a second betting round behind a *chance* node (the public card),
-//! genuine raises, and pair hand-strengths.  A solver bug that Kuhn's single
-//! round hides — mishandling reach probabilities across a chance node, or
-//! information leakage between rounds — surfaces here.  Like Kuhn, the
-//! equilibrium is computable exactly, so the test is again "drive exploitability
-//! below ε" (validation protocol step 2).
+//! Leduc has a second betting round behind a *chance* node, genuine raises, and
+//! pair hand-strengths, so it exposes bugs Kuhn hides, such as mishandled reach
+//! probabilities across a chance node.  Its equilibrium is computable exactly
+//! too, so the test is again "drive exploitability below ε".
 
 use crate::games::Game;
 
@@ -338,7 +336,7 @@ use crate::validation::solver::full_cfr::Cfr;
         );
     }
 
-    /// Strict convergence to the known equilibrium (validation protocol step 2).
+    /// Strict convergence to the known equilibrium.
     /// Ignored by default because it needs ~10⁵ full-tree iterations; run with:
     ///   cargo test -p poker-ai --release -- --ignored converges_to_equilibrium
     #[test]

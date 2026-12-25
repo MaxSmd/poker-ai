@@ -1,9 +1,7 @@
 //! Per-decision cost of each play-time resolve mode at deployment depth.
 //!
-//! A resolve's cost depends only on the PUBLIC tree (stack, pot, raise cap) —
-//! not on the blueprint — so this runs anywhere.  Reports public decision
-//! nodes and wall-clock per resolve, which is what decides whether a mode is
-//! usable in a live match (Slumbot allows ~a few seconds per decision).
+//! A resolve's cost depends only on the PUBLIC tree (stack, pot, raise cap), not
+//! on the blueprint, so this runs anywhere.
 //!
 //!   cargo run --release --example bench_resolve_cost
 //!
@@ -64,29 +62,14 @@ fn env_or(name: &str, default: u64) -> u64 {
 }
 
 /// Time `reps` batches of `probe` iterations and report the **minimum**,
-/// extrapolating to the mode's real iteration count — the expensive modes take
-/// tens of minutes at that count, which is itself the finding.
+/// extrapolated to the mode's real iteration count.
 ///
-/// ## Why the shape of this function matters
-///
-/// It previously took a built `VectorCfr` by value and ran one 20-iteration
-/// batch.  Both halves of that were wrong once the arms got fast:
-///
-/// * **Construction escaped the clock.**  The solver was built in the *caller's*
-///   argument expression, so `build.elapsed()` was reading a stopwatch started
-///   one line earlier and always reported ~0.  Table construction is not free
-///   and is itself parallel, so it also polluted any whole-process CPU%
-///   measurement.  Taking a builder closure puts it back inside the clock.
-/// * **The window was far too short.**  20 iterations was tuned when an
-///   iteration cost 14–21 ms.  After the denominator hoist the river arm is
-///   ~4 ms, making the measured window ~90 ms — short enough on a shared box
-///   that a thread-count sweep produced a non-monotone ordering (1 thread
-///   apparently beating 16).  That was jitter being read as signal.
-///
-/// Minimum-of-reps rather than mean: on a machine with other tenants the fast
-/// tail is the machine's real capability and the slow tail is someone else's
-/// job.  A warm-up batch runs first so pool construction and first-touch page
-/// faults land outside the measurement.
+/// * It takes a builder closure so that construction is inside the clock.
+/// * The window must be long: ~90 ms on a shared box measures jitter.
+/// * Minimum rather than mean: on a shared machine the slow tail is someone
+///   else's job.
+/// * A warm-up batch runs first, so pool construction and first-touch page
+///   faults land outside the measurement.
 fn bench(label: &str, build: impl Fn() -> VectorCfr, target_iters: u64) {
     let probe = env_or("POKER_AI_BENCH_PROBE", 100);
     let reps = env_or("POKER_AI_BENCH_REPS", 5);

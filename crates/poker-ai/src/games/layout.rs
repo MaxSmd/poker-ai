@@ -1,17 +1,13 @@
 //! Where each information set's action slots sit in a flat table.
 //!
-//! A flat store keeps one slot per (info set, action), info sets in index
-//! order.  Finding an info set's slots needs its first slot and its action
-//! count — which the stores used to keep in two arrays with one entry per info
-//! set: 5 bytes each, 3 GB at the 595 M info sets of the 200 bb blueprint, and
-//! a random read into them on every node visit.
+//! A flat store keeps one slot per (info set, action), in index order.  Finding
+//! an info set's slots needs its first slot and its action count; storing those
+//! per info set would take 3 GB at 595 M info sets and a random read per node.
 //!
-//! Info sets are not laid out arbitrarily, though.  An [`IndexedGame`] numbers
-//! them in blocks — the blueprint gives every betting-tree node one contiguous
-//! block of card buckets, all with that node's action count — so the same
-//! information is a short list of **runs** of equal-width info sets: a few
-//! hundred thousand entries instead of hundreds of millions.  [`Layout`] is
-//! that list.
+//! But an [`IndexedGame`] numbers info sets in blocks — the blueprint gives every
+//! betting-tree node one contiguous block of card buckets, all with the same
+//! action count.  So [`Layout`] stores a short list of **runs** of equal-width
+//! info sets: a few hundred thousand entries.
 //!
 //! [`IndexedGame`]: super::IndexedGame
 
@@ -160,8 +156,8 @@ impl Layout {
         Ok(())
     }
 
-    /// One action count per info set — the expanded form the stores used to
-    /// keep, for the tests that write checkpoints in the old layouts.
+    /// One action count per info set — the expanded form the old checkpoint
+    /// layouts hold, for the tests that write them.
     #[cfg(test)]
     pub(crate) fn expanded_widths(&self) -> Vec<u8> {
         self.spans().map(|s| s.n as u8).collect()
@@ -175,7 +171,7 @@ mod tests {
     #[test]
     fn spans_match_a_per_info_set_table() {
         // Widths that change, repeat, and include a long run: every lookup
-        // must agree with the cumulative sum the old per-info-set arrays held.
+        // must agree with the cumulative sum of the widths.
         let widths = [2usize, 2, 2, 3, 3, 2, 5, 5, 5, 5, 1, 2, 2];
         let layout = Layout::build(widths.len(), |i| widths[i]);
         assert_eq!(layout.capacity(), widths.len());
@@ -205,8 +201,8 @@ mod tests {
 
     #[test]
     fn slot_counts_past_u32_are_exact() {
-        // The old layout counted slots in a `u32`, which wraps silently in a
-        // release build past 4.29 B slots — a 34 GB table at 8 bytes a slot.
+        // A `u32` slot count would wrap silently in a release build past
+        // 4.29 B slots — a 34 GB table at 8 bytes a slot.
         let layout = Layout::from_runs([(1_500_000_000, 3), (10, 2)]);
         assert_eq!(layout.total_slots() as u64, 4_500_000_020);
         assert_eq!(layout.span(1_500_000_000), Span { base: 4_500_000_000, n: 2 });

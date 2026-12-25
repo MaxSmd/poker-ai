@@ -1,25 +1,16 @@
 //! Generic full-traversal Counterfactual Regret Minimization.
 //!
-//! This is the *correctness* solver: it traverses the entire game tree every
-//! iteration (no sampling), so it is exact and deterministic and converges
-//! cleanly on small games.  It is the implementation validated against Kuhn and
-//! Leduc before the sampled MCCFR variants (external sampling, baselines,
-//! pruning) are layered on for full NLHE — those add variance and are pointless
-//! to debug until this exact core is proven correct.
+//! The *correctness* solver: it traverses the entire game tree every iteration,
+//! so it is exact and deterministic.  The sampled MCCFR variants are checked
+//! against it on Kuhn and Leduc.
 //!
-//! Two regret-update regimes are supported:
-//!
-//! * [`Variant::Vanilla`] — textbook CFR: regrets accumulate undiscounted and
-//!   the average strategy weights every iteration equally.  Simplest to trust.
+//! * [`Variant::Vanilla`] — textbook CFR: undiscounted regrets, every iteration
+//!   weighted equally.
 //! * [`Variant::Dcfr`] — Discounted CFR with the full `(α, β, γ)` schedule from
 //!   [`crate::solver::dcfr`].
 //!
-//! Storage here is a `HashMap<info_key, Node>` rather than the production
-//! Structure-of-Arrays [`crate::solver::regret_table::RegretTable`].  That is a
-//! deliberate choice for the validation path: the map is obviously correct and
-//! handles dynamic info-set discovery for arbitrary small games.  The SoA table
-//! is for the memory-bound NLHE blueprint, where the info-set count is fixed by
-//! the abstraction and known up front.
+//! Storage is a `HashMap<info_key, Node>`: obviously correct, and it discovers
+//! the info sets of any small game as it goes.
 
 use std::collections::HashMap;
 

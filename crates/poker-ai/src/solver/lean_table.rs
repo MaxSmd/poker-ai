@@ -1,42 +1,29 @@
 //! Quantized ("lean") regret storage: `i16`/`u16` accumulators at half the RAM
 //! of the `f32` [`RegretTable`](super::regret_table::RegretTable).
 //!
-//! ## Why this works where bf16 failed
+//! For **Linear CFR** ([`Discount::LINEAR`](crate::solver::dcfr::Discount::LINEAR))
+//! only: its regrets grow with `t`, so fixed-point error becomes relatively
+//! smaller over training.  Under DCFR they stay bounded and 16-bit rounding
+//! noise swamps the signal (see the note atop `regret_table.rs`).
 //!
-//! A bf16 store under DCFR was tried and rejected (see the note atop
-//! `regret_table.rs`): DCFR keeps regrets *bounded*, so rounding noise
-//! random-walks through the read-modify-write accumulators and swamps the
-//! signal.  The lean store is designed for **Linear CFR**
-//! ([`Discount::LINEAR`](crate::solver::dcfr::Discount::LINEAR)) instead, where
-//! regret magnitudes **grow** with `t` — fixed-point quantization error becomes
-//! relatively smaller as training proceeds (the Pluribus int-storage regime).
-//! Per-array rounding follows the same experiment's findings:
+//! Each array rounds differently:
 //!
-//! * **Regret (`i16`, fixed-point, round-to-nearest).**  RTN, not stochastic —
-//!   SR's variance is what killed bf16.  Under LCFR the growing signal
-//!   dominates the bounded RTN bias.
-//! * **Strategy-sum (`u16`, stochastic rounding).**  This array is write-only
-//!   and monotone growing, so SR's random walk is harmless relative to the sum
-//!   — while RTN would *starve* small `σ` increments entirely (deterministic
-//!   rounding of a sub-step increment is 0 forever, silently deleting
-//!   low-probability actions from the average).
-//! * **Baseline (`i16`, fixed-point RTN).**  An EMA is self-correcting toward
-//!   its target, and a slightly-off baseline costs only variance, never bias
-//!   (any fixed control variate is unbiased).
+//! * **Regret** (`i16`): round-to-nearest.  Stochastic rounding's variance is
+//!   what sank bf16.
+//! * **Strategy sum** (`u16`): stochastic rounding.  The array is write-only, so
+//!   the noise is harmless, while round-to-nearest would drop small `σ`
+//!   increments forever and delete low-probability actions from the average.
+//! * **Baseline** (`i16`): round-to-nearest.  An EMA corrects itself, and an
+//!   inexact baseline costs variance, never bias.
 //!
-//! Two structural consequences of 16-bit accumulators:
+//! Two consequences of 16 bits:
 //!
-//! * **Saturation → halve the info set.**  When a slot would overflow, every
-//!   slot of that info set is halved.  Regret-matching and the average
-//!   strategy are both *ratios within an info set*, so uniform scaling
-//!   preserves the strategy exactly; for the accumulators it acts as one extra
-//!   discount step, which CFR tolerates by construction.
-//! * **Running-discount γ-averaging.**  The f32 store weights iteration `t`'s
-//!   strategy contribution by the *absolute* `t^γ`, which no 16-bit sum can
-//!   represent.  The lean store uses the equivalent running form instead —
-//!   multiply the sum by `(t/(t+1))^γ` on visit, then add `σ` — applied
-//!   lazily (on visit), matching how the whole solver family already applies
-//!   regret discounts.
+//! * **Saturation halves the info set.**  Regret matching and the average are
+//!   ratios within an info set, so scaling all its slots preserves both; for
+//!   later updates it acts as one extra discount step.
+//! * **Running γ-averaging.**  No 16-bit sum can hold weights of `t^γ`, so the
+//!   sum is multiplied by `(t/(t+1))^γ` on visit and `σ` added — equivalent up
+//!   to normalization.
 
 use serde::{Deserialize, Serialize};
 

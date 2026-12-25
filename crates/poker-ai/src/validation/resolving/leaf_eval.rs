@@ -1,20 +1,13 @@
 //! Pluggable leaf evaluator for depth-limited resolving.
 //!
-//! A subgame solver cannot search to the end of the hand within a 2–5 s budget,
-//! so it cuts the tree at a depth limit (e.g. the start of the next street) and
-//! substitutes an *estimate* of each player's value there.  Quality of that
-//! estimate — not the belief logic — is the first suspect when resolving
-//! misbehaves, so the evaluator is a pluggable trait with several backends.
+//! A depth-limited solver cuts the tree (e.g. at the start of the next street)
+//! and substitutes an *estimate* of each player's value there.  That estimate is
+//! the first suspect when resolving misbehaves, so the evaluator is a trait.
 //!
-//! The default backend here is [`CheckdownLeafEval`]: it assumes the hand checks
-//! down to showdown from the leaf and scores each player's value by the exact
-//! all-in equity of the (known) hands over the remaining runout.  It is simple,
-//! parameter-free, and correct under the check-down continuation — the standard
-//! baseline.  (A blueprint-value-table backend was once planned behind this
-//! trait, but exact blueprint-play leaf values don't factorize tractably inside
-//! vectorized CFR; the production resolver instead deals the next street as an
-//! explicit chance node and solves the real betting below — see
-//! `resolving::vector_cfr`.)
+//! The default, [`CheckdownLeafEval`], assumes the hand checks down to showdown
+//! and scores the exact all-in equity over the remaining runout.  The production
+//! solvers have their own leaves — see `resolving::vector_cfr` and
+//! `resolving::vector_search`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -29,15 +22,12 @@ use crate::resolving::belief_state::BeliefState;
 ///
 /// ## Multi-valued leaves (depth-limited solving, Brown et al. 2018)
 ///
-/// A single leaf value assumes **one** opponent continuation past the depth
-/// limit, and the searcher overfits to it — the standard depth-limited-solving
-/// exploit.  The fix is to let the opponent **choose** among `K` continuations
-/// at the leaf (Pluribus: normal / fold- / call- / raise-biased copies of the
-/// blueprint), so the searcher must be robust to the opponent adapting.  An
-/// evaluator advertises `K` via [`num_continuations`](Self::num_continuations)
-/// and supplies the `K` value vectors via [`continuations`](Self::continuations).
-/// The default `K = 1` reproduces the single-continuation behaviour exactly, so
-/// the subgame tree is unchanged unless an evaluator opts in.
+/// With a single leaf value the searcher overfits to **one** opponent
+/// continuation.  The fix is to let the opponent **choose** among `K` at the
+/// leaf.  An evaluator advertises `K` via
+/// [`num_continuations`](Self::num_continuations) and supplies the values via
+/// [`continuations`](Self::continuations); the default `K = 1` leaves the
+/// subgame tree unchanged.
 pub trait LeafEvaluator {
     /// The "normal" continuation value, per player — the single value used when
     /// `K = 1` and the first entry of [`continuations`](Self::continuations).
@@ -134,28 +124,21 @@ impl LeafEvaluator for CheckdownLeafEval {
 }
 
 /// Multi-valued check-down leaf: offers the opponent `K` continuations at the
-/// leaf instead of a single check-down, the depth-limited-solving fix of finding
-/// #1 (Brown et al. 2018).
+/// leaf instead of one (Brown et al. 2018).
 ///
-/// **This is a constructed stand-in, not a blueprint-derived continuation.** The
-/// poker-faithful four continuations (normal / fold- / call- / raise-biased
-/// copies of the blueprint) would need a trained blueprint.  To exercise — and
-/// test — the *mechanism* without one, each continuation here is a different
-/// **rest-of-hand pot scale**: both players put `scale · pot` more in (a notional
-/// bet-and-call past the leaf), the realized check-down equity `e` unchanged.
-/// Player `p`'s value under scale `s` is
+/// **A constructed stand-in, not a blueprint-derived continuation**, so the
+/// mechanism can be tested without a trained blueprint.  Each continuation is a
+/// **rest-of-hand pot scale**: both players put half of `scale · pot` more in,
+/// the check-down equity `e` unchanged.  Player `p`'s value under scale `s` is
 ///
 /// ```text
 /// v_p(s) = e·(P + sP) − (c_p + sP/2) = e·P − c_p + s·P·(e − 0.5)
 /// ```
 ///
-/// so inflating the pot is **+EV exactly when `e > 0.5`**: a strong hand wants a
-/// big pot, a weak hand wants the smallest.  The opponent's best continuation is
-/// therefore **hand-dependent**, which is precisely the adversarial structure a
-/// single-continuation leaf ignores (and gets exploited for).  `scale = 0` is the
-/// plain check-down, so `scales[0] = 0.0` reproduces [`CheckdownLeafEval`].  A
-/// give-up ("fold") line is always dominated by checking down for the chooser, so
-/// it is represented by the `0.0` floor rather than a separately stored option.
+/// so a bigger pot is **+EV exactly when `e > 0.5`**, and the opponent's best
+/// continuation depends on its hand.  `scales[0] = 0.0` is the plain check-down
+/// of [`CheckdownLeafEval`]; folding is always dominated by it, so there is no
+/// separate give-up option.
 pub struct MultiContinuationLeaf {
     /// Rest-of-hand pot scales, one per continuation; `scales[0]` should be `0.0`
     /// (the normal check-down).  Default models check / small-bet / big-bet /

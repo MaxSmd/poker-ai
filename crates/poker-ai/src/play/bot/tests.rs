@@ -98,12 +98,11 @@ fn emits_legal_increments_over_random_hands() {
 
 #[test]
 fn bucketed_flop_updates_never_index_out_of_bounds() {
-    // Regression: with a real (bounds-checked) bucket map loaded, the
-    // belief-update loop used to feed board-overlapping combos into the
-    // hand indexer — a duplicated card yields an index past the canonical
-    // table and panicked in BucketMap::bucket (seen live on the first
-    // flop decision against Slumbot).  Card removal at board reveal plus
-    // the defensive mask must keep every queried combo valid.
+    // With a real (bounds-checked) bucket map loaded, a board-overlapping
+    // combo fed to the hand indexer would yield an index past the canonical
+    // table (a duplicated card) and panic in BucketMap::bucket.  Card removal
+    // at board reveal plus the defensive mask must keep every queried combo
+    // valid.
     use crate::abstraction::bucket_map::BucketMap;
     let game = BlueprintHoldem::new(400, 2, 1, 0)
         .with_raise_cap(3)
@@ -200,8 +199,9 @@ fn second_river_decision_carries_cfvs_through_the_gadget() {
     assert!(hs.carried_cfvs.is_some());
 }
 
-/// A preflop raise war no longer desyncs: `AllIn` survives the cap, so the
-/// opponent's 5-bet maps onto it and the tracker keeps up.
+/// A preflop raise war past the cap does not desync by itself: `AllIn`
+/// survives the cap, so the opponent's 5-bet maps onto it and the tracker
+/// keeps up.
 #[test]
 fn a_post_cap_five_bet_maps_onto_the_all_in() {
     let mut b = bot(false);
@@ -217,10 +217,9 @@ fn a_post_cap_five_bet_maps_onto_the_all_in() {
     );
 }
 
-/// A desync is still reachable: once the abstraction is all-in but the real
-/// stacks are not, later streets have no node.  The agent used to answer
-/// every such spot with an unconditional call -- which is how it called off
-/// 200bb with bottom pair against Slumbot.
+/// Once the abstraction is all-in but the real stacks are not, later streets
+/// have no node.  Such a spot must be answered by equity against the price,
+/// not by an unconditional call that calls off 200 bb with bottom pair.
 #[test]
 fn a_desynced_bot_folds_trash_and_calls_a_monster() {
     // Preflop war ends with a call; the abstraction is all-in.  On the flop
@@ -327,8 +326,8 @@ fn facing_a_river_shove_resolves_to_a_legal_response() {
 
 /// After a re-solved decision our range is conditioned on the strategy the
 /// resolve played, not the blueprint's.  The blueprint here is uniform, so
-/// the old blueprint-likelihood update left the range exactly as it was; a
-/// river resolve mixes differently across hands, so the new one reshapes it.
+/// conditioning on it would leave the range exactly as it was; a river
+/// resolve mixes differently across hands, so its update reshapes the range.
 /// The carry is then taken at the chosen child and must exist for any
 /// non-fold action.
 #[test]
@@ -377,7 +376,7 @@ fn a_desynced_flop_spot_is_resolved() {
     let t = b.tracking_counts();
     assert_eq!(t.desynced_decisions, 1);
     // The flop shove arrives after the abstract hand ended: skipped, and
-    // counted — the case the counters used to report as 0%.
+    // still counted.
     assert!(t.unmapped_events >= 1, "skipped events must be counted, got {t}");
 
     // The blueprint-only ablation keeps the fallback.
@@ -578,8 +577,8 @@ fn a_desynced_spot_is_not_searched() {
 /// Our own range must follow what we *play*, not what the blueprint mixes.
 /// Here 7-2 offsuit limps 4% of the time in the blueprint — below the
 /// purification threshold, so the bot never limps it.  After we limp, 7-2
-/// must be gone from our range; updating with the raw blueprint (as this once
-/// did) left it in at 4% weight, and every later re-solve then played a range
+/// must be gone from our range; updating with the raw blueprint would leave
+/// it in at 4% weight, and every later re-solve would then play a range
 /// holding hands we cannot have.
 #[test]
 fn a_blueprint_decision_updates_our_range_with_what_we_play() {

@@ -1,14 +1,11 @@
 //! Information abstraction: canonical situation → bucket id, as a **flat array**.
 //!
-//! The bucket map is what the solver indexes: it collapses the billions of
-//! `(hole, board)` situations into a few hundred-to-thousand strategically
-//! similar buckets per street.  Keyed on the dense [`HandIndexer`], it is a flat
-//! `Vec<u16>` — `bucket(hole, board)` is one index computation plus one array
-//! read, no hashing and no key storage.  The full river map is a single
-//! `Vec<u16>` blob that loads in one read.
+//! Collapses the billions of `(hole, board)` situations into a few hundred to a
+//! few thousand buckets per street.  Keyed on the dense [`HandIndexer`], so
+//! `bucket(hole, board)` is one index computation plus one array read.
 //!
-//! It is produced by clustering the filled [`EquityCache`] slots
-//! ([`super::clustering`]).  Unfilled slots (a partial/prefix build) carry the
+//! Produced by clustering the filled [`EquityCache`] slots
+//! ([`super::clustering`]).  Unfilled slots (a partial build) carry the
 //! `UNASSIGNED` sentinel, so [`bucket`](BucketMap::bucket) returns `None` there.
 
 use std::io;
@@ -112,18 +109,12 @@ impl BucketMap {
     }
 
     /// A **fixture**, not an abstraction: assigns every canonical situation
-    /// bucket `index % k`.
+    /// bucket `index % k`.  Strategically meaningless, but it covers *every*
+    /// situation, which the dense SoA index needs — so tests and benchmarks can
+    /// run without building a real abstraction.
     ///
-    /// Strategically meaningless — it groups hands by index arithmetic, so a
-    /// solver trained on it learns nothing.  What it provides is *total
-    /// coverage*, which is the property the dense SoA index needs: every
-    /// situation must map into the set, or `info_set_index` finds a hole.  That
-    /// makes it the right stand-in for measuring index and training-path
-    /// mechanics without first building a real 10-hour abstraction.
-    ///
-    /// Public because the benchmarks in `examples/` need it too, not only the
-    /// in-crate gates.  The flat slot table is the full indexer size — cheap for
-    /// the flop, ~280 MB for turn/river, so release builds only.
+    /// The slot table is the full indexer size: cheap for the flop, ~280 MB for
+    /// turn/river, so release builds only.
     pub fn full_coverage_mod(rounds: &[u8], k: u16) -> Self {
         let indexer = HandIndexer::new(rounds);
         let size = indexer.size() as usize;

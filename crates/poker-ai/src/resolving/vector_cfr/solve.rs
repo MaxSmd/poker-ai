@@ -5,17 +5,10 @@
 //! no-update twin used for CFV extraction; [`VectorCfr::into_resolved`] emits
 //! the deployable average keyed by the oracle's info key.
 //!
-//! ## Buffers
-//!
 //! Both recursions write their per-hand value vector into a caller-supplied
-//! `out` rather than returning a fresh `Vec`.  A returning form allocates at
-//! *every* node of *every* iteration — a 1326-long `f64` vector is 10.6 kB, and
-//! a decision node also wanted one `a × NUM_COMBOS` strategy block (32 kB at
-//! `a = 3`) plus one child-value vector per action.  On a 600-node river tree at
-//! 1500 iterations that is millions of multi-kilobyte allocations, which cost
-//! more than the arithmetic they carry.  [`Scratch`] recycles them instead, so
-//! a solve allocates O(depth × actions) buffers in total and then reuses them
-//! for the whole run.
+//! `out`, and [`Scratch`] recycles the buffers.  Returning a fresh `Vec` per node
+//! would mean millions of multi-kilobyte allocations per solve, costing more
+//! than the arithmetic they carry.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -32,40 +25,12 @@ use crate::resolving::belief_state::NUM_COMBOS;
 
 /// Recursion depth below which sibling subtrees are traversed concurrently.
 ///
-/// Two levels of a betting tree is O(10–40) independent tasks — enough to fill
-/// a large box while every task still carries a whole subtree.  Going deeper
-/// multiplies the task count into the thousands, where scheduling costs more
-/// than the arithmetic; the runout sweep inside a leaf has its own, much wider,
-/// parallel split (`PreparedRunout::evaluate`), so the leaves are already busy.
+/// The best of 2–6 on a 128-core box, and 2.2× faster than 2 on the river
+/// (`docs/measurements.md`).  Fewer levels starve the threads of tasks; more add
+/// tasks without value.
 ///
-/// **That reasoning was wrong, and a depth sweep on a 128-core box says so.**
-/// `bench_resolve_cost` at [`resolve_threads`], minimum of 5 × 100 iterations,
-/// ms/iter:
-///
-/// ```text
-///             river   turn
-///   depth 2    2.7    5.0
-///   depth 3    1.4    4.2
-///   depth 4    1.2    3.5   <-- DEFAULT_PAR_DEPTH
-///   depth 5    1.3    3.6
-///   depth 6    1.3    3.6
-/// ```
-///
-/// Depth 4 is the optimum on both arms: 2 is task-starved and 5–6 add tasks
-/// without adding value.  Depth 2 → 4 is 2.2× on the river arm, taking a
-/// 1500-iteration river decision from 4.0 s to 1.8 s — which is the difference
-/// between missing and meeting a live time budget.
-///
-/// Do not trust a sweep taken with a short probe.  An earlier version of this
-/// table was measured through a benchmark whose window was ~90 ms, and it
-/// reported a *fabricated-looking* grid that could not be reproduced: on a
-/// shared box that window is scheduler jitter, not signal.  See the header of
-/// `bench_resolve_cost` for what had to be fixed before these numbers meant
-/// anything.
-///
-/// Override with `POKER_AI_PAR_DEPTH` to re-sweep without a rebuild.  The value
-/// only changes *where* work runs, never the result: sibling subtrees touch
-/// disjoint stores and are summed back in fixed action order.
+/// `POKER_AI_PAR_DEPTH` overrides it without a rebuild.  It only changes *where*
+/// work runs, never the result.
 const DEFAULT_PAR_DEPTH: usize = 4;
 
 /// [`DEFAULT_PAR_DEPTH`], or `POKER_AI_PAR_DEPTH` when set.  Read once — the
@@ -84,20 +49,9 @@ fn par_depth() -> usize {
 
 /// Worker threads for the resolve's **own** pool (see [`resolve_pool`]).
 ///
-/// Measured at [`DEFAULT_PAR_DEPTH`], minimum of 5 × 100 iterations, ms/iter:
-///
-/// ```text
-///              river   turn    (speedup vs. 1 thread)
-///    1 thr     10.0    35.4     —
-///    8 thr      1.7     5.1     5.9× / 6.9×
-///   16 thr      1.3     3.5     7.7× / 10.1×
-///   32 thr      1.0     2.5     10×  / 14.2×
-/// ```
-///
-/// 16, not the faster 32: the last step buys 0.3 ms on the river for twice the
-/// cores, a poor trade on a shared machine, and this runs on one.  Both arms
-/// clear the live budget from 8 threads up, so 16 has margin without being
-/// greedy.  `POKER_AI_RESOLVE_THREADS` takes the other side on a box you own.
+/// 16 threads are ~8× faster than one on the river, and 32 only ~10×
+/// (`docs/measurements.md`): a poor trade on a shared machine, and this runs on
+/// one.  `POKER_AI_RESOLVE_THREADS` overrides it.
 const DEFAULT_RESOLVE_THREADS: usize = 16;
 
 fn resolve_threads() -> usize {
@@ -110,12 +64,10 @@ fn resolve_threads() -> usize {
 
 /// The resolve's dedicated rayon pool.
 ///
-/// **Why not the global pool.**  Rayon defaults to one worker per core, so the
-/// resolve's cost silently depended on how many cores the host happened to have
-/// — and the subtree split is O(10–40) tasks, which does not want 128 workers.
-/// Owning the pool makes [`resolve_threads`] the setting you get by default,
-/// instead of one nobody would find without sweeping `RAYON_NUM_THREADS` by
-/// hand.
+/// **Why not the global pool.**  Rayon defaults to one worker per core, which
+/// would make the resolve's cost depend on how many cores the host happens to
+/// have, and the subtree split does not want 128 workers.  Owning the pool
+/// makes [`resolve_threads`] the default, with no `RAYON_NUM_THREADS` to set.
 ///
 /// Built once and leaked for the process; [`VectorCfr::run`] installs it, so
 /// every `par_iter` in the traversal lands here rather than on the global pool.
@@ -168,7 +120,7 @@ impl VectorCfr {
     /// root under the emitted **average** profile, conditional on each hand
     /// (bb; zero where its prior reach has no mass) — the carry for the next
     /// continual resolve.  Evaluated below any gadget wrap, i.e. assuming
-    /// Follow, matching how the explicit `ContinualResolver` refreshes.
+    /// Follow.
     pub fn opponent_cfvs(&mut self) -> [f64; NUM_COMBOS] {
         let reach_me = if self.chooser == 0 { self.reach1 } else { self.reach0 };
         self.opponent_cfvs_at(self.inner_root, &reach_me)
@@ -218,38 +170,25 @@ impl VectorCfr {
     /// action `action` leads to — the carry for the **next** resolve, which is
     /// rooted after that action, not at this resolve's root.
     ///
-    /// DeepStack's continual re-solving rule: after our own action, the carried
-    /// values become the opponent's values at the chosen child, with our reach
-    /// reweighted by each hand's probability of having taken it (`played`,
-    /// the same likelihood our range is updated with, so the carry and the
-    /// next resolve's range describe the same strategy).  Carrying root values
-    /// instead constrains the next resolve with guarantees from a node the
-    /// hand is no longer at.
+    /// DeepStack's continual re-solving rule: the carry is the opponent's values
+    /// at the chosen child, with our reach reweighted by `played`, each hand's
+    /// probability of having taken the action (the same likelihood our range is
+    /// updated with).
     ///
     /// **Within a street, the opponent's next action leaves the carry
-    /// unchanged** (DeepStack's rule too).  The child is the opponent's
-    /// decision, so each hand's carried value is its average over the actions
-    /// it mixes.  Against a best-responding opponent every action it takes has
-    /// exactly that value, and every action it avoids has at most that — so
-    /// the carry is an **upper bound** on the hand's value after whatever it
-    /// did, which keeps the gadget safe.  The price is conservatism: a hand
-    /// that took a worse-than-average action (say, an unprofitable raise) gets
-    /// a looser constraint than its true value, so the next resolve may concede
-    /// it value rather than exploit the mistake.  Moving the carry to the
-    /// opponent's chosen action would tighten that, but only where the previous
-    /// resolve trained that action's subtree well — not for a rarely-taken
-    /// raise or an off-tree size, which are exactly the cases in question.
+    /// unchanged.**  Each hand's value is its average over the actions it mixes.
+    /// Against a best-responding opponent every action it takes has exactly that
+    /// value and every other at most that, so the carry is an **upper bound**
+    /// after whatever it did, which keeps the gadget safe.  The price is a loose
+    /// constraint on hands that took a bad action.  Using the values at its
+    /// chosen action would be tighter, but those subtrees are poorly trained
+    /// exactly when the action is rare or off-tree.
     ///
     /// **Across a street the carry is not valid** and the bot drops it (see
-    /// `Bot::sync`): at a depth-cut leaf it averages over the next card (or
-    /// over the opponent's continuation choice), which bounds no *specific*
-    /// card — too tight on cards that help the opponent's hand, too loose on
-    /// the rest.  A per-card carry needs per-card leaf values this solver does
-    /// not produce.
+    /// `Bot::sync`): it averages over the next card, so it bounds no specific one.
     ///
     /// `None` when the child is terminal (our fold ends the hand) or no hand
-    /// of ours takes the action.  Panics if our
-    /// decision is a terminal.
+    /// of ours takes the action.  Panics if our decision is a terminal.
     pub fn opponent_cfvs_after(&mut self, action: usize, played: &[f64; NUM_COMBOS]) -> Option<[f64; NUM_COMBOS]> {
         let NodeKind::Decision { player, children, .. } = &self.kinds[self.decision] else {
             panic!("our decision is not a decision node");
@@ -436,9 +375,9 @@ impl VectorCfr {
         self.kinds.len()
     }
 
-    /// Run `iters` vectorized CFR iterations (DCFR, **alternating** traverser:
-    /// each iteration updates one player's regrets while the other plays its
-    /// current strategy — the standard, robustly-converging scheme).
+    /// Run `iters` vectorized CFR⁺ iterations (regret matching⁺ with linear
+    /// averaging, **alternating** traverser: each iteration updates one player's
+    /// regrets while the other plays its current strategy).
     pub fn run(&mut self, iters: u64) {
         // On the resolve's own pool, not rayon's global one — see `resolve_pool`.
         // A caller who has already installed a pool keeps it: that is how
@@ -517,18 +456,10 @@ impl VectorCfr {
     ///
     /// `out` is fully overwritten; callers need not pre-zero it.
     ///
-    /// ## Parallelism
-    ///
-    /// Sibling subtrees are independent — they touch disjoint stores — so the
-    /// child loops run concurrently while `depth < par_depth()`.  The cutoff
-    /// keeps tasks coarse: the root's few actions each carry a large subtree,
-    /// whereas parallelising near the leaves would spend more on scheduling
-    /// than on arithmetic.
-    ///
-    /// The result is **bit-identical** to a serial traversal.  Each child
-    /// writes only its own slot, and every combination back into `out` runs
-    /// serially in child-index order afterwards, so no float addition is ever
-    /// re-associated by the thread schedule.
+    /// Sibling subtrees touch disjoint stores, so the child loops run
+    /// concurrently while `depth < par_depth()`.  The result is **bit-identical**
+    /// to a serial traversal: each child writes only its own slot, and the slots
+    /// are combined serially in child order afterwards.
     #[allow(clippy::too_many_arguments)]
     fn cfr(
         env: &Env<'_>,
@@ -645,20 +576,12 @@ impl VectorCfr {
                     Self::store(stores, *store).update(&sigma, &child_v, out, reach_tr, t);
                     scratch.give(child_v);
                 } else if Self::all_runout_leaves(env, children) {
-                    // Continuation chooser, opponent side.  A runout sweep is
-                    // linear in the opponent reach as well as in the pot — every
-                    // hero value is a fixed blocker/rank-weighted combination of
-                    // `opp_reach` entries — and all K children share this node's
-                    // board, hence the same weights `M`.  So the sum over
-                    // children telescopes into ONE sweep:
+                    // Continuation chooser, opponent side.  A runout sweep is linear in
+                    // the opponent reach and in the pot, and all K children share this
+                    // node's board, hence the same weights `M`, so the sum over children
+                    // collapses into ONE sweep:
                     //
                     //   Σᵢ potᵢ · M · (r_op ∘ σᵢ)  =  M · (r_op ∘ Σᵢ potᵢ σᵢ)
-                    //
-                    // The traverser-side branch above collapses the same K
-                    // sweeps by the pot scalar alone (its reach is common to
-                    // every child); this is that argument carried through the
-                    // per-action reach push, so a chooser costs one sweep on
-                    // BOTH sides of the alternation.
                     let mut blend = [0.0; NUM_COMBOS];
                     for (ai, &child) in children.iter().enumerate() {
                         let NodeKind::RunoutShowdown { half_pot } = &env.kinds[child] else {
@@ -700,12 +623,9 @@ impl VectorCfr {
     /// their sum is wanted.
     ///
     /// With `parallel`, the children run concurrently, each on a fresh scratch
-    /// pool; otherwise in order on the caller's, which is what keeps the deep
-    /// levels allocation-free.  Either way every child writes only its own slot
-    /// and touches only stores no sibling can reach, and every caller combines
-    /// the slots serially in child order afterwards — so the thread schedule
-    /// never re-associates a float addition, and the result is bit-identical
-    /// whichever way (and on however many threads) the children ran.
+    /// pool; otherwise in order on the caller's, which keeps the deep levels
+    /// allocation-free.  The result is bit-identical either way (see
+    /// [`cfr`](Self::cfr)).
     fn for_each_child(
         scratch: &mut Scratch,
         parallel: bool,

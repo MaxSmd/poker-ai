@@ -25,12 +25,9 @@ impl Variant {
     /// regime — the precondition for Regret-Based Pruning
     /// ([`crate::solver::pruning`]) to ever fire.
     ///
-    /// DCFR multiplies negative regret by `β/(β+1)` each iteration, so with the
-    /// production `β = 0` ([`Discount::RECOMMENDED`]) it is **halved every
-    /// iteration** and stays pinned near zero: it never reaches any θ deep
-    /// enough to prune safely, and RBP is inert.  Measured on Leduc by
-    /// `examples/bench_rbp.rs`, which reports "INERT — pruning never fired" for
-    /// every `(θ, K)` under that schedule.
+    /// DCFR multiplies negative regret by `t^β/(t^β + 1)` on iteration `t`.  At
+    /// `β = 0` ([`Discount::RECOMMENDED`]) that is ½, so it never gets deep enough
+    /// to prune safely.
     pub fn accumulates_negative_regret(self) -> bool {
         match self {
             Variant::Vanilla => true,

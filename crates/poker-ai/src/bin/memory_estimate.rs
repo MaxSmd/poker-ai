@@ -2,43 +2,28 @@
 //! footprint for 2-player and 6-max, over a matrix of (stack depth × raise
 //! cap), with the current card-bucket counts.
 //!
-//! ## Why this is a measurement, not an estimate
+//! The count comes from enumerating the **actual** abstract betting tree: the
+//! same recursion as `BlueprintHoldem::walk_tree`, driven by the real
+//! `poker-core` engine.  (A generic model that ignores stack depth is off by
+//! ~400×.)
 //!
-//! An early version of this tool *guessed* the footprint from a generic
-//! betting-tree model and was off by ~400× (it ignored stack depth). The only
-//! honest number comes from enumerating the **actual** abstract betting tree —
-//! the same recursion as `BlueprintHoldem::walk_tree` (same skeleton deal, same
-//! `capped_legal` filter, same `next_raises` bookkeeping), driven by the real
-//! `poker-core` engine.
+//! Legal actions depend only on the **public** chip state, so two histories that
+//! reach the same state root *identical* subtrees.  The walker memoizes on that
+//! state and gets exact counts without visiting every sequence, for 6-max too,
+//! where no game implementation exists yet.
+//! Info sets = Σ over streets (decision nodes × card buckets).
 //!
-//! Heads-up, `BlueprintHoldem::with_indexing` builds that tree explicitly. For
-//! 6-max no game implementation exists yet, but the tree is still exactly
-//! enumerable: legal actions depend only on the **public** chip state (stacks /
-//! bets / pot / street / masks), never on card identities. Two histories that
-//! reach the same public state therefore root *identical* subtrees, so the
-//! walker memoizes per-street node/slot counts on the public state and folds
-//! the sequence tree into its public-state DAG — exact per-sequence counts at
-//! DAG cost. Info sets = Σ over streets (decision nodes × card buckets).
-//!
-//! **Correctness gate:** the walker must reproduce, to the exact info set, the
-//! number the real `with_indexing` produced on the server (heads-up 20 bb /
-//! cap-2 / 169·500·500·800 buckets = 4,631,870) — asserted in a unit test and
-//! cross-checked at runtime whenever `data/{flop,turn,river}_buckets.bin` are
-//! present.
+//! **Correctness gate:** the count must match the real `with_indexing`
+//! (heads-up 20 bb / cap-2) — checked at runtime whenever
+//! `data/{flop,turn,river}_buckets.bin` are present.
 //!
 //! ## Footprints reported
 //!
-//! * **f32 SoA** (the current store): f32 regret + f32 strategy-sum + f32
-//!   baseline per (info set, action) slot; **no-bl** is the same without the
-//!   baseline.  Nothing per info set — the table's index is a run-length
-//!   layout of a few megabytes.
-//! * **policy**: the trained strategy as `play` holds it — the dense format,
-//!   one `u16` per slot.
-//! * **lean** (the quantized `LeanTable` store, validated on push/fold): `i16`
-//!   regret + `u16` strategy-sum + `i16` baseline per slot, paired with Linear
-//!   CFR — the regime where integer quantization works (DCFR+bf16 was tried
-//!   and rejected; see `lean_table.rs`).  Half the accumulator bytes at equal
-//!   measured convergence.
+//! * **f32 SoA** (the current store): `f32` regret, strategy sum and baseline per
+//!   (info set, action) slot; **no-bl** is the same without the baseline.
+//! * **policy**: the trained strategy as `play` holds it, one `u16` per slot.
+//! * **lean** (`LeanTable`): 16-bit regret, strategy sum and baseline per slot,
+//!   for Linear CFR only.
 //!
 //! ```text
 //! memory_estimate [flop_buckets] [turn_buckets] [river_buckets]
@@ -47,8 +32,9 @@
 //! Bucket defaults track `cluster`'s (see its `main`), so a no-arg run reports
 //! the abstraction `cluster` actually builds. Pre-flop is always the 169
 //! canonical classes. `POKER_AI_ESTIMATE_CAPS` picks the cap rows (default
-//! `1;2;3`; per-street specs like `4,3,2,1` allowed). `POKER_AI_ESTIMATE_STATES` caps the memo (default
-//! 15M states ≈ a few GB); a config that exceeds it is reported as truncated.
+//! `1;2;3`; per-street specs like `4,3,2,1` allowed). `POKER_AI_ESTIMATE_STATES`
+//! caps the memo (default 15M states ≈ a few GB); a config that exceeds it is
+//! reported as truncated.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -65,17 +51,15 @@ use poker_core::state::{GameState, MAX_PLAYERS, NO_CARD};
 /// Match the trainer's blinds (`bin/train/main.rs`); stack(chips) = bb × BIG_BLIND.
 const BIG_BLIND: u32 = 2;
 const SMALL_BLIND: u32 = 1;
-/// Current store: f32 regret + f32 strategy-sum + f32 baseline per slot.  The
-/// sum was `f64` — double the whole table — until stochastic rounding removed
-/// the reason (round-to-nearest freezes it past ~1.7e7 visits; see
-/// `solver::regret_table`).
+/// Current store: f32 regret + f32 strategy-sum + f32 baseline per slot.
+/// (Stochastic rounding is what lets the sum be `f32`; see
+/// `solver::regret_table`.)
 const BYTES_PER_SLOT: usize = 4 + 4 + 4;
 /// The same store trained without control variates (`train blueprint
 /// --no-baseline`): the baseline array is never allocated.
 const BYTES_PER_SLOT_NO_BASELINE: usize = 4 + 4;
 // Neither store keeps anything per info set: where each one's slots are is a
-// run-length layout with one entry per betting node (megabytes).  The 5 bytes
-// per info set the tables used to carry for it were 3 GB at 595 M info sets.
+// run-length layout with one entry per betting node (megabytes).
 /// Lean store (`LeanTable`, validated): `i16` regret + `u16` strategy-sum +
 /// `i16` baseline per slot (a per-info-set scalar baseline was considered and
 /// is unsound — a constant control variate cancels out of the correction)…
@@ -145,10 +129,10 @@ impl PublicKey {
     }
 }
 
-/// The old tree dropped a voluntary `AllIn` at the cap alongside the sized
-/// raises, leaving the abstraction not closed under opponent aggression: a shove
-/// past the cap had no node to map onto.  `POKER_AI_ESTIMATE_LEGACY_CAP=1`
-/// reproduces it, so the historical blueprint's footprint stays checkable.
+/// What the raise cap removes.  Blueprints trained before all-in was exempt
+/// from the cap dropped a voluntary `AllIn` there too;
+/// `POKER_AI_ESTIMATE_LEGACY_CAP=1` reproduces that tree, so their footprint
+/// stays checkable.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CapRule {
     /// `AllIn` survives the cap (mirrors `BlueprintHoldem::capped_legal`).
@@ -168,9 +152,8 @@ impl CapRule {
 
 /// The betting-abstraction policy at a node.  The live rule **is**
 /// [`BlueprintHoldem::capped_legal_at`] — the estimator walks the exact policy
-/// the trainer plays, so the two cannot drift.  Only the deliberately frozen
-/// [`CapRule::Legacy`] variant keeps a local filter (it reproduces a historical
-/// behavior the game no longer has).
+/// the trainer plays, so the two cannot drift.  Only [`CapRule::Legacy`], which
+/// the game no longer implements, keeps a local filter.
 fn capped_legal(gs: &GameState, street_raises: u8, raise_cap: u32, rule: CapRule) -> ActionList {
     match rule {
         CapRule::AllInAtCap => BlueprintHoldem::capped_legal_at(gs, street_raises, raise_cap),
@@ -336,8 +319,8 @@ fn cross_check_hu(dir: &Path, limit: usize, rule: CapRule) {
     if !STREETS.iter().all(|(_, name)| dir.join(format!("{name}_buckets.bin")).exists()) {
         println!(
             "(cross-check vs the real BlueprintHoldem index skipped — \
-             data/*_buckets.bin incomplete on this machine; the unit-test gate \
-             against the recorded server measurement still applies)\n"
+             data/*_buckets.bin incomplete on this machine; the unit test only \
+             pins the walker's own count)\n"
         );
         return;
     }
@@ -472,18 +455,14 @@ mod tests {
     use super::*;
 
     /// A regression pin on the walker's own exact enumeration (heads-up,
-    /// 20 bb, cap-2, buckets 169/500/500/800), NOT a live server cross-check:
-    /// the numbers below were re-measured after `PREFLOP_BET_FRACS` changed
-    /// its min-open from 2.5 bb to 2 bb, and no longer match the last server
-    /// run, which trained the OLD abstraction (4,631,870 / 5,011,836).
-    /// A fresh server run under the new abstraction should re-validate this
-    /// pin against `with_indexing()`'s real count before it is trusted as a
-    /// cross-check again; until then it only guards the walker against
-    /// silently changing behavior.
+    /// 20 bb, cap-2, buckets 169/500/500/800), under both cap rules.  It guards
+    /// against the walker silently changing behavior; it does not check it
+    /// against the real index — `cross_check_hu` does, when the maps are there.
+    /// Changing the bet sizes in `poker_core::betting` moves both numbers.
     #[test]
     fn walker_reproduces_the_measured_hu_blueprint() {
-        // The legacy tree is the one the server measured; the walker must still
-        // reproduce it exactly, which pins the shared recursion.
+        // Blueprints trained under the legacy cap still exist, so that tree is
+        // pinned too.
         let old = enumerate_tree(2, 20, RaiseCaps::uniform(2), usize::MAX, CapRule::Legacy);
         assert!(!old.truncated);
         let (old_info_sets, _) = table_size(&old.counts, [169, 500, 500, 800]);

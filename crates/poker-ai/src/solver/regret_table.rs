@@ -1,57 +1,32 @@
 //! Structure-of-Arrays regret storage for the blueprint solver.
 //!
-//! The `HashMap<u64, Node>` store carries five heap `Vec`s of `f64`/`u32` per
-//! information set — ~10× the budget of 3 `f32` accumulators per
-//! (info set, action).  When the info-set space is known up front (an
-//! [`IndexedGame`](crate::games::IndexedGame): street × bucket × betting
-//! sequence → a computed dense index), regrets can live in **flat `f32` arrays**
-//! addressed by that index: no hashing, no per-node allocation, and a checkpoint
-//! that is a handful of contiguous arrays rather than a serde-heavy map.
+//! When the info-set space is known up front (an
+//! [`IndexedGame`](crate::games::IndexedGame)), regrets live in **flat `f32`
+//! arrays** addressed by a dense index: no hashing, no per-node allocation, and
+//! ~10× less memory than the `HashMap<u64, Node>` store.
 //!
-//! Arithmetic is done in `f64`; the accumulators are stored `f32`: regret and
-//! strategy sum always (8 bytes per (info set, action)), plus the VR-MCCFR
-//! baseline when control variates are on (12).  The baseline is an
-//! **optional** array — empty unless enabled — so a run without control
-//! variates does not pay a third of the table for it.  Nothing is stored per
-//! info set: where each one's slots are is a run-length
-//! [`Layout`], a few megabytes at any scale.
+//! Arithmetic is `f64`, storage `f32`: regret and strategy sum always (8 bytes
+//! per (info set, action)), plus the VR-MCCFR baseline when enabled (12).
+//! Nothing is stored per info set: a run-length [`Layout`] says where each
+//! one's slots are.
 //!
-//! ## Why the strategy sum can be `f32` (and why it could not before)
+//! ## Why the strategy sum needs stochastic rounding
 //!
-//! The strategy sum was `f64` — half the whole table — because `f32` *did*
-//! break it: iteration `t` contributes weight `t^γ`, so after `n` visits to an
-//! info set the increment is about `1/n` of the running sum, and once
-//! `n > 2^24 ≈ 1.7e7` that increment falls below half an ulp and rounds to
-//! nothing.  The deployed average then **silently freezes**: it stops tracking
-//! the strategy while still looking like a converged artifact.  On the 2e9-
-//! iteration blueprint the preflop info sets are visited every iteration, so
-//! they would freeze after well under 1 % of training — the info sets that
-//! matter most, failing first and invisibly.
+//! After `n` visits an increment is about `1/n` of the running sum.  Once
+//! `n > 2^24 ≈ 1.7e7` it is below half an ulp of an `f32`, round-to-nearest drops
+//! it, and the deployed average **silently freezes** — first at the preflop info
+//! sets, which are visited every iteration.
 //!
-//! That is a property of round-to-nearest, not of `f32`.  Under **stochastic
-//! rounding** a sub-ulp increment is carried up with probability equal to its
-//! share of the gap, so it accumulates *in expectation* instead of vanishing.
-//! The residual is a random walk, and the argument that it is harmless here is
-//! the same one [`LeanTable`](crate::solver::lean_table::LeanTable) already
-//! makes for its `u16` sums: this array is **write-only and monotone growing**,
-//! never read back into the update, so rounding noise cannot compound the way
-//! it does through a read-modify-write accumulator.  That is exactly the
-//! distinction that sank the `bf16` experiment below — which quantized
-//! *regret*, the array that does feed back.
-//!
-//! Concretely, at the end of a 2e9-iteration run a hot info set holds a sum of
-//! ~3e27 with ulp ~2e20 and increments of ~4e18, so each add carries the ulp
-//! with p ≈ 0.017; over the run the accumulated standard deviation is ~0.04 %
-//! of the sum, against an RTN error of 100 %.  Gated by
+//! **Stochastic rounding** carries a sub-ulp increment up with probability equal
+//! to its share of the gap, so it accumulates in expectation.  The noise this
+//! adds is harmless because the sum is **write-only**: it never feeds back into
+//! the update.  Gated by
 //! `strategy_sum_does_not_freeze_past_the_f32_integer_limit` and
-//! `late_strategy_shift_still_moves_the_average` below, plus the push/fold
-//! exploitability comparison in `games::push_fold`.
+//! `late_strategy_shift_still_moves_the_average`.
 //!
-//! A `bf16`-stored variant (half the RAM again) was prototyped and rejected:
-//! stochastic rounding's per-store variance random-walks through the
-//! read-modify-write **regret** accumulator and, with DCFR's *bounded* regrets,
-//! swamps the signal — push/fold convergence degraded ~4× vs `f32`.  See the
-//! implementation-progress note.
+//! *Regret* does feed back, which is why a `bf16` table failed: the rounding
+//! noise random-walks and swamps DCFR's bounded regrets (push/fold converged
+//! ~4× worse).
 
 use std::io;
 
@@ -114,18 +89,15 @@ pub(crate) fn strategy_discount(t: u64, variant: Variant) -> f64 {
 }
 
 /// Storage backend for the serial SoA blueprint solver
-/// ([`SoaMccfr`](crate::solver::mccfr::SoaMccfr)): the flat per-(info set,
-/// action) accumulators *plus the update arithmetic*, which is
-/// precision-specific (the f32 store adds directly; the quantized
-/// [`LeanTable`](crate::solver::lean_table::LeanTable) rounds, saturates, and
-/// rescales).  The parallel and atomic training paths are f32-only and keep
-/// using [`RegretTable`]'s concrete accessors.
+/// ([`SoaMccfr`](crate::solver::mccfr::SoaMccfr)): the flat accumulators *plus
+/// the update arithmetic*, which depends on the precision (compare
+/// [`LeanTable`](crate::solver::lean_table::LeanTable)).  The parallel and atomic
+/// paths are f32-only and use [`RegretTable`]'s concrete accessors.
 ///
-/// Every per-info-set method takes the info set's [`Span`] rather than its
-/// index.  The traversal gets the span from the game where the game can say
-/// ([`IndexedGame::slot_span`](crate::games::IndexedGame::slot_span)) and from
-/// [`span`](RegretStore::span) otherwise — once per node, however many arrays
-/// it then touches.
+/// Methods take the info set's [`Span`] rather than its index, so the traversal
+/// looks it up once per node: from the game where it can say
+/// ([`IndexedGame::slot_span`](crate::games::IndexedGame::slot_span)), else from
+/// [`span`](RegretStore::span).
 pub trait RegretStore: Serialize + Sized {
     /// Allocate zeroed accumulators for `layout`.
     fn build(layout: Layout) -> Self;
@@ -177,17 +149,15 @@ pub struct RegretTable {
     regret: Vec<f32>,
     /// Average-strategy numerator per (info set, action).  Accumulated with
     /// **stochastic rounding** ([`sr_add`]) — round-to-nearest freezes this
-    /// array after ~1.7e7 visits, which is why it used to be `f64` at double
-    /// the bytes.  See the module header for the full argument.
+    /// array after ~1.7e7 visits.  See the module header for the full argument.
     strategy_sum: Vec<f32>,
     /// VR-MCCFR baseline value per (info set, action), player-0 perspective —
     /// **empty unless [`enable_baseline`](RegretStore::enable_baseline) was
     /// called**, so a run without control variates does not carry a third
     /// array the size of the regrets.
     baseline: Vec<f32>,
-    /// Where each info set's slots are.  Run-length encoded — a few megabytes
-    /// where the per-info-set offset and action-count arrays it replaced were
-    /// 5 bytes per info set (see [`Layout`]).
+    /// Where each info set's slots are, run-length encoded: a few megabytes
+    /// (see [`Layout`]).
     layout: Layout,
 }
 
@@ -355,9 +325,7 @@ impl RegretTable {
     }
 }
 
-// The f32 store's update arithmetic: f64 math, f32 store — moved here verbatim
-// from the solver's former inline updates (the bit-identical solver gates cover
-// the move).
+// The f32 store's update arithmetic: f64 math, f32 store.
 impl RegretStore for RegretTable {
     fn build(layout: Layout) -> Self {
         Self::new(layout)
@@ -434,8 +402,7 @@ mod tests {
     use super::*;
 
     /// Round-to-nearest into the same array, for the tests that have to show
-    /// what stochastic rounding is buying.  This is the code the store used to
-    /// run when the sums were `f64`, narrowed to `f32`.
+    /// what stochastic rounding is buying.
     fn rtn_add(sum: &mut f32, inc: f64) {
         *sum = (*sum as f64 + inc) as f32;
     }
@@ -462,7 +429,7 @@ mod tests {
 
     #[test]
     fn strategy_sum_does_not_freeze_past_the_f32_integer_limit() {
-        // The failure this change exists to prevent.  Past 2^24 an f32 cannot
+        // The failure stochastic rounding prevents.  Past 2^24 an f32 cannot
         // represent consecutive integers, so accumulating +1 per visit under
         // round-to-nearest stops dead — the deployed average freezes while
         // still looking like a converged artifact.

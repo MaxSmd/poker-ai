@@ -52,15 +52,11 @@ fn preflop_equity_mc(hole: [u8; 2], samples: usize, seed: u64) -> f64 {
 
 /// The OCHS opponent partition: assign each of the 169 pre-flop hand classes
 /// ([`preflop_index`] layout) to one of [`OCHS_K`] strength clusters, ordered
-/// weakest→strongest by pre-flop equity and **mass-balanced by combo count**
-/// (so each cluster carries ≈ 1326/K of the opponent range).  Deterministic
-/// (fixed sampling seed) — recompute once and reuse.
+/// weakest→strongest by pre-flop equity and **mass-balanced by combo count**.
+/// Deterministic (fixed sampling seed) — compute once and reuse.
 ///
-/// These clusters are the opponent "buckets" the river OCHS feature scores a
-/// hand against.  A real opponent does not hold a *uniform* range, so equity
-/// against each strength tier separates hands that equity-vs-uniform conflates
-/// (e.g. a thin made hand that beats only bluffs vs a draw that got there —
-/// equal vs random, opposite vs a value-heavy tier).
+/// Equity against each tier separates hands that equity-vs-uniform conflates,
+/// e.g. a thin made hand that beats only bluffs and one that beats value.
 pub fn ochs_opponent_clusters() -> [u8; PREFLOP_CLASSES] {
     // A representative combo and the combo count for each pre-flop class.
     let mut rep = [[u8::MAX; 2]; PREFLOP_CLASSES];
@@ -102,15 +98,12 @@ pub fn ochs_opponent_clusters() -> [u8; PREFLOP_CLASSES] {
 /// combo on a complete `board`: `out[combo_index(a, b)][c]` is the hero's equity
 /// (`P(win) + 0.5·P(tie)`) versus a uniform draw from opponent strength-cluster
 /// `c` (see [`ochs_opponent_clusters`]), with card removal applied.  Blocked
-/// hero combos (using a board card) are left `f32::NAN`; a cluster with no live
-/// opponent for a given hero is reported as the neutral `0.5`.
+/// hero combos are left `f32::NAN`; a cluster with no live opponent for a given
+/// hero is reported as the neutral `0.5`.
 ///
-/// One O(n log n) rank-sort + sweep fills all [`OCHS_K`] equities for all 1081
-/// holes at once — the same tier sweep as [`board_equities`](super::board_equities), but carrying a
-/// per-cluster weaker/tied/total tally instead of a single one.  The
-/// combo-weighted average of the K cluster equities equals the
-/// [`board_equities`](super::board_equities) equity-vs-uniform, since the clusters partition the
-/// opponents (asserted in tests).
+/// The same single tier sweep as [`board_equities`](super::board_equities), with
+/// per-cluster tallies.  The combo-weighted average over clusters equals its
+/// equity-vs-uniform (asserted in tests).
 pub fn board_ochs(
     board: [u8; 5],
     opp_cluster: &[u8; PREFLOP_CLASSES],

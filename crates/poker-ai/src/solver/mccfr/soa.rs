@@ -22,15 +22,11 @@ use crate::util::rng::{sample_index, xorshift_next_unit};
 // ── SoA (flat) blueprint solver ──────────────────────────────────────────────
 //
 // For an [`IndexedGame`] the info-set space is known up front, so regrets live in
-// a flat `f32` [`RegretTable`] addressed by a computed index — the ~10×-smaller
-// store the memory budget assumes — instead of the `HashMap<u64, Node>`.  The
-// HashMap solver above is untouched (it stays the correctness reference for the
-// validation games); this is a separate, parallel implementation of the same
-// external-sampling DCFR + VR-MCCFR baseline, storing into the SoA table.
-// Arithmetic in `f64`, stored `f32`.  Optimistic / pruning are not implemented
-// here (inert on push/fold; the full blueprint can add the optional table arrays
-// later).  The transient per-iteration delta reuses [`Delta`] keyed by the
-// info-set index cast to `u64`.
+// a flat `f32` [`RegretTable`] addressed by a computed index, ~10× smaller than
+// the `HashMap<u64, Node>` of [`super::Mccfr`], which stays the correctness
+// reference.  Same external-sampling DCFR + VR-MCCFR baseline, computed in
+// `f64`; optimistic updates and pruning are not implemented here.  The
+// per-iteration [`Delta`] is keyed by the info-set index cast to `u64`.
 pub struct SoaMccfr<G: IndexedGame, S: RegretStore = RegretTable> {
     game: G,
     variant: Variant,
@@ -40,8 +36,8 @@ pub struct SoaMccfr<G: IndexedGame, S: RegretStore = RegretTable> {
     /// Stochastic-rounding stream for the strategy sum, deliberately **separate
     /// from `rng`**: both stores round their average-strategy accumulator, and
     /// drawing those numbers from the sampling stream would make the set of
-    /// trajectories a seed explores depend on the storage precision — which
-    /// would have made the f64→f32 change impossible to A/B honestly.
+    /// trajectories a seed explores depend on the storage precision, so two
+    /// precisions could not be compared at equal seeds.
     sr_rng: u64,
     iterations: u64,
     nodes_visited: u64,
@@ -460,17 +456,12 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
         std::fs::rename(&tmp, path)
     }
 
-    /// Restore from a checkpoint, re-supplying the game.  Streams from disk
-    /// (no whole-file byte buffer — same rationale as the save path).
+    /// Restore from a checkpoint, re-supplying the game.  Streams from disk, and
+    /// accepts **every** layout this solver has written (see the `legacy` module).
     ///
-    /// Accepts **every** checkpoint layout this solver has written (see the
-    /// `legacy` module), so a run interrupted under an older build resumes
-    /// under this one, converted in place.
-    ///
-    /// Fails if the checkpoint's table is not laid out the way `game` lays
-    /// one out — a different raise cap, stack depth or bucket count.  Such a
-    /// table has the wrong info sets in its slots; training on would not
-    /// crash, it would silently mix them.
+    /// Fails if the table is not laid out the way `game` lays one out (another
+    /// raise cap, stack depth or bucket count): training on would not crash, it
+    /// would silently mix info sets.
     pub fn load_checkpoint(path: impl AsRef<Path>, game: G) -> io::Result<Self> {
         let path = path.as_ref();
         let mut r = std::io::BufReader::new(std::fs::File::open(path)?);
@@ -560,21 +551,15 @@ struct SoaCheckpointBody {
 
 /// Reading the checkpoint layouts earlier builds wrote.
 ///
-/// bincode is not self-describing, so an old file cannot simply be handed to
-/// the current `Deserialize` — the fields differ and everything after the
-/// first difference would be misread.  These mirrors reproduce the old layouts
+/// bincode is not self-describing, so these mirrors reproduce the old layouts
 /// exactly and convert on load:
 ///
-/// * **v2** (`POKRSOA2`): the table carried an action count and a slot offset
-///   *per info set* (5 bytes each — 3 GB at 595 M info sets), plus two
-///   accumulator arrays for features this solver never implemented, always
-///   empty.  The action counts become the run-length [`Layout`]; the rest is
-///   dropped.
-/// * **v1** (no marker): as v2, but the strategy sums were `f64`.  They are
-///   narrowed to `f32` — a one-time round-to-nearest of an already-accumulated
-///   total, which preserves the within-info-set ratios that are the only thing
-///   the average depends on — and the rounding stream is seeded from the run's
-///   own RNG so the resumed run stays deterministic.
+/// * **v2** (`POKRSOA2`): an action count and a slot offset *per info set*,
+///   plus two always-empty arrays.  The counts become the run-length
+///   [`Layout`]; the rest is dropped.
+/// * **v1** (no marker): as v2, but with `f64` strategy sums, narrowed to
+///   `f32`.  The rounding stream is seeded from the run's own RNG, so the
+///   resumed run stays deterministic.
 mod legacy {
     use super::*;
 
@@ -749,10 +734,10 @@ mod checkpoint_tests {
 
     #[test]
     fn a_checkpoint_with_per_info_set_arrays_still_loads() {
-        // The layout the server's checkpoints are in today: an action count
-        // and an offset for every info set.  Loading one must give back the
-        // identical table — same bits in every slot — and train on from it
-        // exactly as the solver that wrote it would have.
+        // The older layout: an action count and an offset for every info set.
+        // Loading one must give back the identical table — same bits in every
+        // slot — and train on from it exactly as the solver that wrote it
+        // would have.
         let mut s = trained();
         let path = temp_path("v2");
         write_old(&s, &path, false);
@@ -769,9 +754,8 @@ mod checkpoint_tests {
 
     #[test]
     fn a_pre_f32_checkpoint_still_loads() {
-        // The server's interrupted runs must survive the storage change: a file
-        // written in the oldest layout (f64 strategy sums, no magic marker) has to
-        // load, carry its counters, and keep its average strategy.
+        // A file in the oldest layout (f64 strategy sums, no magic marker) has
+        // to load, carry its counters, and keep its average strategy.
         let s = trained();
         let path = temp_path("v1");
         write_old(&s, &path, true);
@@ -853,9 +837,9 @@ mod checkpoint_tests {
 
     #[test]
     fn a_checkpoint_from_a_different_game_is_refused() {
-        // Resuming a table under another betting tree used to go unnoticed:
-        // the info-set count can even match while the slots mean something
-        // else.  It has to be an error that names the cause.
+        // The info-set count can match under another betting tree while the
+        // slots mean something else, so resuming one has to be an error that
+        // names the cause.
         let s = trained();
         let path = temp_path("foreign");
         s.save_checkpoint(&path).unwrap();

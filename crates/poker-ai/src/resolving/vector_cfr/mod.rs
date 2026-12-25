@@ -1,33 +1,20 @@
 //! Vectorized range-vs-range subgame solving.
 //!
-//! The explicit-deal [`Subgame`](crate::validation::resolving::subgame::Subgame) enumerates
-//! every `(h0, h1)` pair as a chance child — up to 1326×1326 ≈ 1.76 M
-//! traversals.  The **public-tree** formulation here walks the shared betting
-//! tree *once* and carries a length-[`NUM_COMBOS`] counterfactual-value vector
-//! per node: hands are a vector dimension, not chance branches.  Card removal
-//! between the two players is deferred to the terminals, where the showdown over
-//! two ranges is the reach-weighted O(n log n) sweep
-//! [`board_cfvs`](crate::abstraction::features::board_cfvs) rather than a
-//! 1326×1326 pairwise loop.  The result is ~100–1000× the resolver throughput,
-//! which is what makes full-range (not narrowed) resolves and deeper limits
-//! affordable.
+//! The explicit-deal [`Subgame`](crate::validation::resolving::subgame::Subgame)
+//! enumerates every `(h0, h1)` pair as a chance child, up to ≈ 1.76 M.  This
+//! solver walks the **public tree** once and carries a length-[`NUM_COMBOS`]
+//! value vector per node; card removal is handled at the terminals by the
+//! O(n log n) sweep [`board_cfvs`](crate::abstraction::features::board_cfvs).
+//! That is ~100–1000× faster, and makes full-range resolves affordable.
 //!
-//! The explicit-deal `Subgame` stays the **correctness oracle**: this solver
-//! emits its average strategy under the *same* `info_key` (player + hand +
-//! board + history), so
-//! [`exploitability`](crate::validation::solver::best_response::exploitability) scores the
-//! vectorized result inside the explicit game and the two must agree.
+//! `Subgame` stays the **correctness oracle**: both use the same `info_key`, so
+//! [`exploitability`](crate::validation::solver::best_response::exploitability)
+//! can score this solver's strategy inside the explicit game.
 //!
-//! **Scope.** This solves *complete-board* (river) subgames — the full
-//! 1326×1326 range-vs-range case — with exact showdown and fold terminals, and
-//! *turn* subgames with the river depth-cut: any node that reaches the undealt
-//! river (the turn betting closing, or a turn all-in) is a leaf whose
-//! check-down showdown is averaged over the 44 live river runouts
-//! (`board_runout_cfvs`).  That average reproduces the explicit oracle's
-//! `CheckdownLeafEval` value exactly, so the same exploitability cross-check
-//! validates turn and flop resolves.  Depth-limit leaves with `K > 1`
-//! continuations are supported via the continuation-choice node (see
-//! `build.rs`).
+//! **Scope.**  River subgames are solved exactly.  Turn and flop subgames are cut
+//! where the next card would be dealt; a leaf averages the check-down showdown
+//! over the live runouts (as the oracle's `CheckdownLeafEval` does), or lets the
+//! opponent choose among `K > 1` continuations (see `build.rs`).
 
 mod build;
 mod keys;
@@ -71,18 +58,18 @@ pub struct VectorResolved {
 #[derive(Clone, Debug)]
 pub struct ResolveConfig {
     /// Maximum raises in the subgame (`u32::MAX` = the engine's unbounded
-    /// re-raising).  Past the cap voluntary aggression (raise / voluntary
-    /// all-in) is pruned — a forced all-in call always stays.  (The blueprint's
-    /// own cap keeps the all-in; see `build::capped_legal` for why this one
-    /// need not.)
-    /// Deep-stacked resolving needs a finite cap: the unbounded re-raise chain
-    /// makes the public tree explode.
+    /// re-raising, which makes the tree explode at deep stacks).  Past the cap,
+    /// raises and voluntary all-ins are pruned; a forced all-in call stays.  (See
+    /// `build::capped_legal` for why this differs from the blueprint's cap.)
+    ///
+    /// The opponent's observed action ([`VectorCfr::after_opponent`]) does not
+    /// count against it.
     pub raise_cap: u32,
-    /// Rest-of-hand pot scales for a **multi-valued depth-limit leaf** (finding
-    /// #1): at each turn/flop depth cut the opponent picks among these
-    /// continuations, so the resolve is robust to the opponent adapting past
-    /// the leaf rather than overfitting one check-down.  The first entry should
-    /// be `0.0` (the normal check-down); `[0.0]` alone builds no chooser nodes.
+    /// Rest-of-hand pot scales for a **multi-valued depth-limit leaf**: at each
+    /// turn/flop depth cut the opponent picks among these continuations, so the
+    /// resolve is robust to the opponent adapting past the leaf rather than
+    /// overfitting one check-down.  The first entry should be `0.0` (the normal
+    /// check-down); `[0.0]` alone builds no chooser nodes.
     pub continuations: Vec<f64>,
     /// **Full-river turn resolve** (turn roots only): a turn street close deals
     /// the river as an explicit `NodeKind::Chance` and solves the real river
@@ -93,24 +80,15 @@ pub struct ResolveConfig {
     /// reveal with the `continuations` leaf.
     pub full_river: bool,
     /// Evaluate only this many of the depth-cut leaves' board completions per
-    /// training iteration, instead of all of them (`0` = exact, the default).
+    /// training iteration (`0` = all of them, exact, the default).
     ///
-    /// This is the lever that makes turn and flop re-solving affordable live.
-    /// A flop leaf enumerates C(49,2)=1176 turn+river completions and a turn
-    /// leaf 48, against ONE for a river leaf — which is the entire reason a
-    /// flop resolve costs ~350× a river resolve per iteration despite building
-    /// an identically sized tree. Sampling cuts that factor directly.
+    /// This is what makes flop re-solving affordable live: a flop leaf has 1176
+    /// completions, against one for a river leaf.  Each iteration gets noisier
+    /// but the average strategy still covers every completion; see
+    /// `PreparedRunout::evaluate_sampled`.
     ///
-    /// It costs accuracy per iteration and **not** accuracy in the emitted
-    /// strategy: total leaf work is `iters × sample`, so the averaged strategy
-    /// integrates over far more completions than exist, while each individual
-    /// iteration sees a noisier estimate. `PreparedRunout::evaluate_sampled`
-    /// carries the full argument, including why the schedule is systematic
-    /// rather than random (determinism, and even coverage).
-    ///
-    /// CFV extraction stays exact regardless — it runs once per resolve, where
-    /// the exact sweep is affordable, and its output is the safety guarantee
-    /// the next continual resolve is constrained by.
+    /// CFV extraction stays exact regardless: it runs once per resolve, and the
+    /// next resolve's safety rests on it.
     pub runout_sample: usize,
     /// For a solve rooted at the opponent's decision
     /// ([`VectorCfr::after_opponent`]): the least probability with which each
@@ -178,8 +156,8 @@ pub struct VectorCfr {
     /// re-raising).  Deep-stacked resolving needs a finite cap for the same
     /// reason the blueprint does: geometric raise chains blow the tree up.
     raise_cap: u32,
-    /// Rest-of-hand pot scales for the depth-limit continuation choice (finding
-    /// #1); `[0.0]` (length 1) is the plain single check-down (no chooser node).
+    /// Rest-of-hand pot scales for the depth-limit continuation choice;
+    /// `[0.0]` (length 1) is the plain single check-down (no chooser node).
     /// `scales[0]` should be `0.0` (the normal continuation).  Mirrors
     /// [`MultiContinuationLeaf`](crate::validation::resolving::leaf_eval).
     scales: Vec<f64>,
@@ -223,13 +201,11 @@ impl VectorCfr {
     /// rooted at the opponent's decision `root`.  `beliefs` are the ranges
     /// *before* that action.
     ///
-    /// Rooted at our own decision instead, the solve needs the opponent's
-    /// range after the action, and the only source for it is a model of how
-    /// the opponent acts — the blueprint.  Where that model is off, the solve
-    /// exploits a mistake the opponent does not make.  Here the solve works out
-    /// for itself which hands take the action (Pluribus roots at the start of
-    /// the betting round for the same reason).  `observed` joins the root menu
-    /// at its exact size.
+    /// Rooted at our own decision instead, the solve would need the opponent's
+    /// range after the action, which only the blueprint can supply — and where
+    /// that model is off, the solve exploits a mistake the opponent does not
+    /// make.  Here the solve works out for itself which hands take the action.
+    /// `observed` joins the root menu at its exact size.
     pub fn after_opponent(root: &GameState, beliefs: &[BeliefState], cfg: &ResolveConfig, observed: Action) -> Self {
         Self::rooted(root, beliefs, cfg, Some(observed))
     }
@@ -318,9 +294,7 @@ impl VectorCfr {
             };
             me.decision = children[i];
             me.decision_path = vec![i as u8];
-            let mut next = root.clone();
-            next.apply_action(observed);
-            let raises = (next.current_bet > root.current_bet) as u32;
+            let (next, raises) = me.step(root, 0, &[], observed);
             me.decision_actions = me.menu(&next, raises, &me.decision_path);
         }
         me

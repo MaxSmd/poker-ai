@@ -1,40 +1,28 @@
 //! Perfect dense suit-isomorphic hand index (Waugh's hand-isomorphism).
 //!
-//! [`super::canonical::canonical_key`] is a *correct* suit-isomorphic key, but it
-//! is sparse — a `u64`/`Vec<u8>` scattered across the key space — so the cache
-//! and bucket map it feeds must be hash maps.  At river scale
-//! (~10^8 canonical situations) that is tens of GB of keys and pointer chasing.
-//!
-//! A [`HandIndexer`] instead maps every canonical `(hole, board)` *bijectively*
-//! onto a **dense** integer in `0..size()`, so the abstraction becomes flat
-//! arrays indexed by that integer: one index computation + one array read, no
-//! hashing, and total coverage by construction.  `index` and `unindex` are
-//! inverses, which lets the offline build iterate the index range directly
-//! (partition `0..size()` across cores) instead of sampling boards and merging
-//! per-board maps.
+//! A [`HandIndexer`] maps every canonical `(hole, board)` *bijectively* onto a
+//! **dense** integer in `0..size()`, so the abstraction is flat arrays: one index
+//! computation and one array read.  (The sparse
+//! [`super::canonical::canonical_key`] would need hash maps, tens of GB at river
+//! scale.)  `unindex` is the inverse, so the offline build can iterate the index
+//! range directly.
 //!
 //! # Construction (the standard hand-isomorphism algorithm)
 //!
 //! Cards are dealt in *rounds* (`cards_per_round`, e.g. `[2, 3]` = hole + flop).
-//! Suit isomorphism is the freedom to relabel the four suits.  Two facts make a
-//! dense index possible:
+//! Two facts make a dense index possible:
 //!
-//!  * **Suits are rank-independent.**  Each suit's cards occupy ranks `0..13`
-//!    with no cross-suit conflict (same rank in two suits = two distinct cards),
-//!    so a suit's "rank pattern" — which ranks it holds in each round — is ranked
-//!    on its own with the combinatorial number system (colex), giving a
-//!    `suit_index` in `0..suit_size`.
-//!  * **Only the multiset of suit patterns matters.**  Relabeling suits permutes
-//!    them, so the canonical form sorts the suits.  Suits are grouped by their
-//!    per-round *count vector* (a "configuration"); within a group the suits are
+//!  * **Suits are independent.**  A suit's "rank pattern" — which of the 13 ranks
+//!    it holds in each round — is ranked on its own with the combinatorial number
+//!    system (colex), giving a `suit_index` in `0..suit_size`.
+//!  * **Only the multiset of suit patterns matters.**  Suits are grouped by their
+//!    per-round *count vector* (a "configuration"); within a group they are
 //!    interchangeable, so their `suit_index`es are combined as a **multiset**
 //!    (sorted, ranked with repetition) rather than an ordered tuple.
 //!
 //! The index is then `config_offset + Σ_group multiset_rank(group)` with mixed
 //! radixes, and `size()` is the sum of all configuration sizes.  Exact published
 //! counts (`[2]` → 169, `[2,3]` → 1,286,792) gate correctness.
-//!
-//! [colex]: https://en.wikipedia.org/wiki/Combinatorial_number_system
 
 use std::collections::HashMap;
 
@@ -190,8 +178,7 @@ impl HandIndexer {
     /// Allocation-free: this runs once per info-set visit in the MCCFR hot
     /// loop, so all intermediates live in fixed stack buffers (rank bitmasks,
     /// packed count vectors) and the configuration lookup is one `u128` hash.
-    /// The math is unchanged from the original Vec-based version — the dense
-    /// index values (which key the on-disk bucket maps) are identical.
+    /// The index values key the on-disk bucket maps, so they must never change.
     pub fn index(&self, cards: &[u8]) -> u64 {
         debug_assert_eq!(cards.len(), self.total_cards(), "card count must match the round structure");
 
@@ -430,8 +417,8 @@ fn packed_signature(groups: &[Group], rounds: usize) -> u128 {
     ((vs[0] as u128) << 96) | ((vs[1] as u128) << 64) | ((vs[2] as u128) << 32) | vs[3] as u128
 }
 
-/// Inverse of [`suit_rank_index`]: the per-round rank lists for pattern `idx` of
-/// a suit with counts `vector`.
+/// Inverse of [`suit_rank_index_masks`]: the per-round rank lists for pattern
+/// `idx` of a suit with counts `vector`.
 fn suit_unrank(vector: &[u8], mut idx: u64) -> Vec<Vec<u8>> {
     let rounds = vector.len();
 

@@ -1,10 +1,8 @@
 //! The game-tree interface, and the production games behind it.
 //!
-//! Every solver in this crate is generic over these traits, so the same code
-//! that trains the shipped blueprint is the code proven correct on the toy
-//! games in [`crate::validation::games`].  That shared abstraction is the point:
-//! validation transfers only because nothing about the solver changes between
-//! them.
+//! Every solver in this crate is generic over these traits, so the code that
+//! trains the shipped blueprint is the code proven correct on the toy games in
+//! [`crate::validation::games`].
 //!
 //! * [`blueprint::BlueprintHoldem`] — abstracted heads-up NLHE; what the
 //!   blueprint is trained on.
@@ -25,13 +23,11 @@ pub use layout::{Layout, Span};
 /// A two-player, zero-sum, perfect-recall extensive-form game with explicit
 /// chance nodes.
 ///
-/// States are cheap, cloneable values (the validation games are tiny, so the
-/// solver clones states freely rather than threading a mutable cursor).  Action
-/// are addressed by index `0..num_actions(state)`.
+/// States are cheap, cloneable values.  Actions are addressed by index
+/// `0..num_actions(state)`.
 ///
-/// Information sets are identified by an opaque `u64` key.  The key must be
-/// unique across *all* information sets in the game — including across players —
-/// so that a single regret table can be addressed by key without collision.
+/// Information sets are identified by an opaque `u64` key, unique across *all*
+/// information sets in the game — including across players.
 pub trait Game {
     /// A node in the game tree.
     type State: Clone;
@@ -118,25 +114,19 @@ pub trait Game {
 /// A game traversed by a **mutable cursor** with `apply`/`undo`, for the sampled
 /// solver's hot path.
 ///
-/// [`Game`] returns a freshly-cloned child on every `apply`, which is the right,
-/// clear design for the tiny validation games and exact best response.  But the
-/// real-mechanics blueprint games ([`blueprint::BlueprintHoldem`],
-/// [`push_fold::PushFoldHoldem`]) wrap a `poker_core::GameState`, whose clone
-/// drags along a pre-allocated `UndoStack` — so the clone-based path
-/// heap-allocates on *every tree node*, throwing away the zero-allocation
-/// `apply_action`/`undo_action` design `poker_core` was built around.
+/// [`Game`] clones a child on every `apply`, which is fine for the tiny
+/// validation games.  The real-mechanics games
+/// ([`blueprint::BlueprintHoldem`], [`push_fold::PushFoldHoldem`]) wrap a
+/// `poker_core::GameState` with a pre-allocated `UndoStack`, so cloning would
+/// heap-allocate at *every tree node*.  Here one `GameState` is walked in place
+/// with `apply` and `undo`.
 ///
-/// `CursorGame` exposes that mutate-and-undo design to MCCFR: one `GameState` is
-/// walked in place, children reached by `apply` and reversed by `undo`, with the
-/// legal-action list (a `Copy` value) computed once per node and held on the
-/// traverser's stack frame.  External-sampling MCCFR drives it through
-/// [`crate::solver::mccfr::Mccfr::train_fast`] and
+/// MCCFR drives it through [`crate::solver::mccfr::Mccfr::train_fast`] and
 /// [`train_parallel_fast`](crate::solver::mccfr::Mccfr::train_parallel_fast),
-/// which are proven **bit-identical** to the clone-based path for a fixed seed.
+/// proven **bit-identical** to the clone-based path for a fixed seed.
 ///
-/// The trait is scoped to the **non-enumerable** sampled games: chance is a full
-/// random deal reached only through [`sample_chance`](CursorGame::sample_chance),
-/// so there is no enumerable-chance API here.
+/// Chance is reached only through [`sample_chance`](CursorGame::sample_chance);
+/// there is no enumerable-chance API here.
 pub trait CursorGame {
     /// A mutable traversal cursor wrapping one in-place game state.
     type Cursor;

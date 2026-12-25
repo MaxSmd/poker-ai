@@ -204,10 +204,8 @@ fn three_way_allin_different_stacks() {
     let mut gs = GameState::new(3, big_blind, big_blind / 2, stacks, holes, board, 0);
     let initial_chips = chip_total(&gs);
 
-    // Drive everyone all-in: UTG (player 3%3=0 is button, so UTG is player (0+3)%3=0)
-    // Actually button=0, SB=(0+1)%3=1, BB=(0+2)%3=2, UTG=(0+3)%3=0=button. Wait, that
-    // wraps to 0. Let me think again. n=3, button=0, SB=1, BB=2, UTG=(0+3)%3=0.
-    // So UTG is the button position (0). First to act preflop is UTG=player 0.
+    // Drive everyone all-in.  With button = 0, SB = 1 and BB = 2, so player 0
+    // (UTG = button) acts first preflop.
     gs.apply_action(Action::AllIn); // player 0 all-in (100 chips)
     assert_eq!(chip_total(&gs), initial_chips);
     gs.apply_action(Action::AllIn); // player 1 all-in (200 chips)
@@ -383,4 +381,18 @@ fn heads_up_showdown_matches_the_side_pot_algorithm() {
     }
     assert_eq!(showdowns, 1200);
     assert!(uneven > 50, "the all-in-for-less case must actually occur, got {uneven}");
+}
+
+/// A real opponent's bet need not be a menu size; it applies, and undoes, like
+/// any other.
+#[test]
+fn a_real_bet_may_be_off_the_menu() {
+    let mut gs = make_game(2);
+    let to = gs.current_bet + gs.min_raise + 1;
+    assert!(!crate::action::legal_actions(&gs).contains(&Action::Raise(to)));
+    let (pot, stacks) = (gs.pot, gs.stacks);
+    gs.apply_real_action(Action::Raise(to));
+    assert_eq!(gs.current_bet, to);
+    gs.undo_action();
+    assert_eq!((gs.pot, gs.stacks), (pot, stacks));
 }

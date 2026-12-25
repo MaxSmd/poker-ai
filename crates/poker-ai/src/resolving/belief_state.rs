@@ -1,22 +1,15 @@
 //! Per-opponent marginal hand distributions, for subgame re-solving.
 //!
-//! Depth-limited resolving needs a belief over each opponent's hole cards.  The
-//! joint over all opponents is intractable, so we keep **independent marginals**
-//! — one distribution per opponent — the standard tractable approximation (it
-//! introduces some correlation error, e.g. two opponents' marginals can both put
-//! mass on the same card, but is what makes resolving feasible).
+//! The joint distribution over all opponents is intractable, so each opponent
+//! gets an **independent marginal** over the 1326 combos — the standard
+//! approximation, at the cost of some correlation error.
 //!
-//! A belief is a distribution over the 1326 two-card combinations.  It is built
-//! from the blueprint's range at the resolve root, narrowed by **card removal**
-//! (hands sharing a card with the board are impossible), and updated by **Bayes'
-//! rule** as the opponent acts: after an observed action, multiply each hand's
-//! probability by the likelihood that the opponent would take that action with
-//! that hand (read from the blueprint), then renormalize.
+//! A belief starts as the blueprint's range at the resolve root, loses hands to
+//! **card removal**, and is updated by **Bayes' rule**: multiply each hand by
+//! the blueprint's probability of the observed action with it, renormalize.
 
-// The canonical combo bijection (this module once carried its own first-card-
-// major ordering; that duplicate caused the silent misindexing bug recorded in
-// `util::combos` and is gone — `BeliefState.probs` is indexed by the one
-// crate-wide ordering).
+// The canonical combo bijection: `BeliefState.probs` is indexed by the one
+// crate-wide ordering (see `util::combos`).
 pub use crate::util::combos::{combo_cards, combo_index, NUM_COMBOS};
 
 /// Belief distribution over one opponent's hole cards.

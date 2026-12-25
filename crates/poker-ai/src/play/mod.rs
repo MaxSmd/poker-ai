@@ -5,7 +5,7 @@
 //! * [`protocol`] — Slumbot's action-string format, parsing, chip accounting
 //! * [`cards`] — card codec between the wire strings and engine encoding
 //! * [`equity`] — all-in equity vs. a belief range, the fallback when the
-//!   opponent raises past the abstraction's cap and no blueprint node exists
+//!   abstract hand has ended before the real one and no blueprint node exists
 //! * [`luck`] — AIVAT-style chance-node control variate for luck-adjusted
 //!   match scoring (pot-weighted equity deltas at each board reveal)
 //! * [`policy`] — the trained strategy `data/blueprint_holdem.bin`, in its

@@ -1,24 +1,15 @@
 //! Sampled, card-abstracted heads-up NLHE — the real blueprint target.
 //!
-//! The curated-deal bridge ([`crate::validation::games::nlhe`]) proved the wiring by enumerating a
-//! handful of concrete deals.  A blueprint cannot enumerate: the chance space is
-//! every hole-card and board combination, ~10^9 deals before the betting tree
-//! even begins.  This module closes the two gaps the bridge left open:
+//! Two things make the full game trainable:
 //!
-//!  1. **Sampled chance.**  [`Game::sample_chance`](crate::games::Game::sample_chance) deals a fresh random board
-//!     and both hands by partial Fisher–Yates over a 52-card deck, so the
-//!     solver never materializes the outcome list.  [`is_chance_enumerable`]
-//!     returns `false`, which routes external-sampling MCCFR onto that path
-//!     (and, correctly, makes the full-traversal solver and exact best response
-//!     inapplicable — there is no finite tree to walk).
-//!
+//!  1. **Sampled chance.**  [`Game::sample_chance`](crate::games::Game::sample_chance)
+//!     deals a random board and both hands, and [`is_chance_enumerable`] returns
+//!     `false`, which routes external-sampling MCCFR onto that path (and rules
+//!     out the full-traversal solver and exact best response).
 //!  2. **Card abstraction in the key.**  Information sets are keyed on the
-//!     *bucket* of the situation, not the raw cards: a per-street [`BucketMap`]
-//!     ([`crate::abstraction`]) collapses strategically-similar `(hole, board)`
-//!     situations together, which is what makes the regret table finite.
-//!     Pre-flop uses the 169 suit-canonical hand classes directly; a street
-//!     with no loaded abstraction falls back to its suit-canonical key (correct,
-//!     just unabstracted).
+//!     *bucket* of the situation, from a per-street [`BucketMap`]
+//!     ([`crate::abstraction`]).  Pre-flop uses the 169 hand classes directly; a
+//!     street with no loaded abstraction falls back to its suit-canonical key.
 //!
 //! [`is_chance_enumerable`]: crate::games::Game::is_chance_enumerable
 
@@ -69,8 +60,9 @@ pub struct BlueprintHoldem {
     raise_caps: RaiseCaps,
     /// Dense info-set indexing for the flat SoA regret store, built by
     /// [`with_indexing`](BlueprintHoldem::with_indexing).  `None` until then;
-    /// only the `HashMap`-keyed [`Game`]/[`crate::games::CursorGame`] paths work without
-    /// it.  Present ⇒ the game also implements [`crate::games::IndexedGame`].
+    /// only the `HashMap`-keyed [`Game`](crate::games::Game) /
+    /// [`crate::games::CursorGame`] paths work without it.  Present ⇒ the game
+    /// also implements [`crate::games::IndexedGame`].
     indexing: Option<Indexing>,
     /// Whether info keys are dense info-set indices instead of hashes — see
     /// [`with_dense_keys`](BlueprintHoldem::with_dense_keys).
@@ -270,15 +262,12 @@ impl BlueprintHoldem {
     }
 
     /// Build the dense info-set `Indexing` so the game can drive the flat SoA
-    /// regret store ([`crate::games::IndexedGame`] / [`crate::solver::mccfr::SoaMccfr`])
-    /// — the ~10×-smaller blueprint store `docs/memory-budget.md` assumes.
+    /// regret store ([`crate::games::IndexedGame`] / [`crate::solver::mccfr::SoaMccfr`]).
     ///
-    /// Requires a **finite raise cap** (the uncapped betting tree is unbounded)
-    /// and a **full-coverage** abstraction on every post-flop street (the dense
-    /// index has one slot per `(sequence, bucket)`, so an out-of-set situation
-    /// has nowhere to go — unlike the `HashMap` path, which mints a fresh raw
-    /// key).  Both are exactly the cloud-burst configuration; call this last,
-    /// after [`with_raise_cap`](BlueprintHoldem::with_raise_cap) and
+    /// Requires a **finite raise cap** (the uncapped tree is unbounded) and a
+    /// **full-coverage** abstraction on every post-flop street (an uncovered
+    /// situation has no slot).  Call this last, after
+    /// [`with_raise_cap`](BlueprintHoldem::with_raise_cap) and
     /// [`with_street_bucket`](BlueprintHoldem::with_street_bucket).
     pub fn with_indexing(self) -> Self {
         self.try_with_indexing().unwrap_or_else(|e| panic!("{e}"))
@@ -309,17 +298,13 @@ impl BlueprintHoldem {
     /// returns) instead of a hash of the situation.  Needs
     /// [`with_indexing`](Self::with_indexing).
     ///
-    /// A key only has to name its info set uniquely, and the index does.  What
-    /// it adds is that the key *is* the position in a table laid out by
-    /// [`layout`](crate::games::IndexedGame::layout): a strategy stored that
-    /// way needs no key per info set and no search to find one.  That is the
-    /// dense play-time policy (`play::policy`) — at 595 M info sets the keys
-    /// were 9.5 GB of a 16 GB policy.
+    /// The key then *is* the position in a table laid out by
+    /// [`layout`](crate::games::IndexedGame::layout), so a strategy stored that
+    /// way (`play::policy`) needs no key per info set and no search to find one.
     ///
-    /// Whoever holds a strategy decides this, since keys of one kind mean
-    /// nothing to a strategy stored under the other: `CompactPolicy::bind`
-    /// sets it to match the file it loaded.  Training does not care which
-    /// kind it runs on.
+    /// Keys of one kind mean nothing to a strategy stored under the other, so
+    /// `CompactPolicy::bind` sets this to match the file it loaded.  Training
+    /// does not care.
     pub fn with_dense_keys(mut self) -> Self {
         assert!(self.indexing.is_some(), "dense keys need the dense index: call with_indexing() first");
         self.dense_keys = true;
@@ -336,13 +321,9 @@ impl BlueprintHoldem {
     /// fold / check / call / all-in.  Both the clone and cursor paths route
     /// through this, so action indices (and thus info keys) stay identical.
     ///
-    /// `AllIn` survives the cap deliberately.  It is the only *absorbing*
-    /// aggressive action — once it is called, neither game can raise again — so
-    /// keeping it means a raise war always has a terminating node and every
-    /// real bet, however large and however deep in the war, has somewhere to
-    /// map.  Dropping it (as this once did) left the abstraction not closed
-    /// under opponent aggression: a shove past the cap could not be translated
-    /// at all, and the playing agent was left with no node to act from.
+    /// `AllIn` survives the cap deliberately: it means every real bet, however
+    /// deep in a raise war, has an abstract action to map onto.  Without it the
+    /// playing agent would have no node to act from after a shove past the cap.
     fn capped_legal(&self, gs: &GameState, street_raises: u8) -> ActionList {
         Self::capped_legal_at(gs, street_raises, self.raise_caps.at(gs.street))
     }

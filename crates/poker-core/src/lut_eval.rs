@@ -11,13 +11,11 @@
 //!   keyed by the product of the five rank primes (à la Cactus Kev).
 //!   An entry whose first field is 0 is empty.
 //!
-//! `evaluate_5_lut` is a near-drop-in replacement for `evaluate_5` and
-//! returns bit-for-bit identical results while being significantly faster:
-//! flush classification becomes a single array lookup; non-flush
-//! classification requires only a prime-product multiply and 1–2 probes.
+//! `evaluate_5_lut` returns bit-for-bit the same results as `evaluate_5`, faster:
+//! a flush is one array lookup, anything else a prime product and 1–2 probes.
 //!
-//! `evaluate_7_lut` (like `evaluate_6_lut`) uses a single-pass frequency and
-//! per-suit bitmask approach — no C(7,5) = 21 subset enumeration needed.
+//! `evaluate_6_lut` and `evaluate_7_lut` evaluate all cards in a single pass, with
+//! no subset enumeration.
 
 use crate::evaluator::{best_non_flush_rank, find_best_straight, make_hand, rank_of, suit_of};
 
@@ -88,12 +86,8 @@ fn noflush_rank(product: u32) -> u32 {
 /// Returns the same `u32` rank encoding as [`crate::evaluate_5`] —
 /// higher is better, category in bits 23-20, tiebreaker nibbles below.
 ///
-/// **Note on invalid inputs:** this function assumes a valid 5-card hand from
-/// a standard deck (all cards distinct).  If the 5 cards share a suit but have
-/// duplicate ranks (impossible in a real deck), `rank_bits` will have fewer
-/// than 5 bits set, `FLUSH_LUT` will return 0, and the non-flush path is
-/// taken — the result is then undefined.  Real-deck hands are always handled
-/// correctly.
+/// The cards must be distinct.  Five suited cards with duplicate ranks
+/// (impossible in a real deck) give an undefined result.
 #[inline]
 pub fn evaluate_5_lut(cards: &[u8; 5]) -> u32 {
     let mut rank_bits = 0u16;
@@ -120,7 +114,7 @@ pub fn evaluate_5_lut(cards: &[u8; 5]) -> u32 {
 /// Evaluate the best 5-card hand from 6 cards using lookup tables.
 ///
 /// Uses a single pass to build rank-frequency and per-suit rank-bitmask tables,
-/// then uses [`FLUSH_LUT`] for flush/straight-flush detection and the existing
+/// then uses [`FLUSH_LUT`] for flush/straight-flush detection and the
 /// frequency-table logic for non-flush hands.
 #[inline]
 pub fn evaluate_6_lut(cards: &[u8; 6]) -> u32 {
@@ -142,7 +136,7 @@ pub fn evaluate_6_lut(cards: &[u8; 6]) -> u32 {
 /// Evaluate the best 5-card hand from 7 cards using lookup tables.
 ///
 /// Uses a single pass to build rank-frequency and per-suit rank-bitmask tables,
-/// then uses [`FLUSH_LUT`] for flush/straight-flush detection and the existing
+/// then uses [`FLUSH_LUT`] for flush/straight-flush detection and the
 /// frequency-table logic for non-flush hands.
 #[inline]
 pub fn evaluate_7_lut(cards: &[u8; 7]) -> u32 {

@@ -1,59 +1,34 @@
 //! Regret-Based Pruning (RBP) — Brown & Sandholm, NIPS 2015.
 //!
-//! In CFR most of the tree is, late in training, provably suboptimal: an action
-//! whose cumulative regret has been deeply negative for a long stretch will keep
-//! its regret-matching probability pinned at zero, so traversing its subtree
-//! contributes nothing but compute.  RBP **stops traversing** such branches and
-//! spends the saved iterations on the parts of the tree that still matter.
+//! An action whose cumulative regret has been deeply negative for a long time
+//! keeps probability zero, so traversing its subtree is wasted work.  RBP stops
+//! traversing such branches.  Two parameters:
 //!
-//! The policy is governed by two parameters kept configurable so they can be
-//! swept on Leduc:
+//! * **θ (`theta`)** — an action counts as below threshold when its cumulative
+//!   regret is `< θ` (negative; more negative prunes less).
+//! * **K (`k`)** — it is pruned only after `k` *consecutive* iterations below θ,
+//!   so a single noisy dip does not freeze a branch.
 //!
-//! * **θ (`theta`)** — the regret threshold.  An action counts as "below
-//!   threshold" on an iteration when its cumulative regret is `< θ` (θ is
-//!   negative).  A more negative θ prunes more conservatively.
-//! * **K (`k`)** — an action is pruned only after it has been below θ for `k`
-//!   *consecutive* iterations, so a single noisy dip does not freeze a branch.
-//!
-//! Pruning is enabled only after `start_fraction` of training (the first 20%),
-//! giving regrets time to settle before any branch is frozen.
+//! Pruning starts after `start_fraction` of training, once regrets have settled.
 //!
 //! ## When RBP can fire at all
 //!
-//! **RBP does nothing under the default discount schedule, and that is a
-//! property of the regime, not of (θ, K).**  DCFR scales accumulated negative
-//! regret by `β/(β+1)` every iteration, so at `β = 0`
-//! ([`Discount::RECOMMENDED`](crate::solver::dcfr::Discount::RECOMMENDED)) it is
-//! halved each iteration and stays pinned near zero — it never reaches a θ deep
-//! enough to prune safely.  `examples/bench_rbp.rs` measures this on Leduc and
-//! reports "INERT — pruning never fired" for every swept `(θ, K)` under that
-//! schedule.
+//! **Only where negative regret builds up**: vanilla CFR, and DCFR with `β > 0`.
+//! At `β = 0` ([`Discount::RECOMMENDED`](crate::solver::dcfr::Discount::RECOMMENDED))
+//! it is halved every iteration and never reaches a useful θ, so RBP does
+//! nothing (`examples/bench_rbp.rs`).  Enabling it there is correct but useless;
+//! callers should check
+//! [`Variant::accumulates_negative_regret`](crate::solver::variant::Variant::accumulates_negative_regret).
 //!
-//! The production retrain (`scripts/retrain.sh`) now runs `β = 0.5`, where
-//! negative regret does build up; [`SampledPruning`] is the form of pruning
-//! the atomic trainer has for it (`train blueprint --prune=BB`, off by
-//! default).
+//! ## Periodic full traversal
 //!
-//! //! So RBP is kept, not deleted, but it is **gated to the regimes where it
-//! fires**: vanilla CFR and DCFR with `β > 0` (e.g. Linear CFR), which
-//! [`Variant::accumulates_negative_regret`](crate::solver::variant::Variant::accumulates_negative_regret)
-//! answers.  Enabling it elsewhere is not an error — the solver stays correct —
-//! but it buys nothing, so callers should check the predicate rather than pay
-//! for a flag that silently does nothing.  Its accumulators are allocated only
-//! when pruning is on, so an unused RBP now costs no memory either.
-//!
-//! ## Interaction safeguards
-//!
-//! Pruning interacts with both optimistic updates and the VR-MCCFR baseline: a
-//! frozen branch stops receiving the optimistic correction *and* stops updating
-//! its baseline, so when it is re-expanded its control variate is stale.  The
-//! safeguard is a **periodic full (unpruned) traversal** every `refresh_interval`
-//! iterations that re-touches every branch — refreshing baselines and letting a
-//! branch whose regret has recovered above θ reset its counter and rejoin play.
-//! The solver owns that schedule; this module owns the per-action predicate.
+//! A frozen branch stops updating its baseline and its optimistic correction, so
+//! both go stale.  Every `refresh_interval` iterations a full traversal
+//! refreshes them and lets a branch whose regret has recovered rejoin.  The
+//! solver owns that schedule; this module owns the per-action predicate.
 
-/// Tunable RBP parameters.  Defaults are a reasonable Leduc starting point; the
-/// plan asks for a θ/K sensitivity sweep before committing them at scale.
+/// Tunable RBP parameters.  Defaults are a reasonable Leduc starting point;
+/// sweep θ/K for sensitivity before committing them at scale.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PruningConfig {
     /// Regret threshold below which an action counts as a pruning candidate.
@@ -98,32 +73,16 @@ impl PruningConfig {
 
 /// Pruning for the lock-free trainer
 /// ([`SoaMccfr::train_atomic`](crate::solver::mccfr::SoaMccfr::train_atomic)),
-/// in the form Pluribus used: nothing is stored per action, so it costs no
-/// memory.  On [`Self::SKIP_SHARE`] of the iterations the traverser skips an
-/// action whose regret is below `-threshold`; the rest are full traversals, so
-/// a skipped action keeps being re-examined and can come back.
+/// in the form Pluribus used, with nothing stored per action.  On
+/// [`Self::SKIP_SHARE`] of the iterations the traverser skips an action whose
+/// regret is below `-threshold`; the rest are full traversals, so a skipped
+/// action can come back.
 ///
-/// Two actions are never skipped: one that regret matching would play (which
-/// includes every action when none has positive regret), and one that ends the
+/// Never skipped: an action regret matching would play, and one that ends the
 /// hand, whose value costs nothing to look up.
 ///
-/// Off by default, because on games small enough to score exactly it did not
-/// pay.  Equal iterations, `β = 0.5`, mean of 6 seeds
-/// (`examples/bench_discount.rs`, mode `prune`):
-///
-/// ```text
-///   threshold    Leduc             NLHE 4 bb         NLHE 12 bb
-///   none         100%  .0236       100%  .0182       100%  .0047
-///   3000         100%  .0243       100%  .0182       100%  .0078
-///   1000          97%  .0229       100%  .0182        89%  .0068
-///    300          87%  .0365        97%  .0189        58%  .0363
-/// ```
-///
-/// (share of nodes visited, exploitability in chips / bb).  The 200 bb
-/// blueprint has far more hopeless branches and is unmeasured.
-///
-/// Like the streak-based form above it needs a discount schedule with
-/// `β > 0`: see "When RBP can fire at all".
+/// Off by default: on small games it did not pay (`docs/measurements.md`).  Like
+/// the streak-based form it needs `β > 0`: see "When RBP can fire at all".
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampledPruning {
     /// How far below zero, in the game's payoff unit (big blinds for the

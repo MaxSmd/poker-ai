@@ -5,22 +5,15 @@
 //!
 //! **Dense** — what the SoA trainer writes.  One `u16` probability per
 //! (info set, action), in the order of the game's dense info-set index, with
-//! the table's run-length [`Layout`] in the header.  The key of an info set
-//! is its index, so nothing is stored per info set and a lookup is one array
-//! read: 2 bytes per slot, 3.2 GB for the 595 M info sets of the 200 bb
-//! blueprint.  The game has to hand out those indices as its keys —
-//! [`CompactPolicy::bind`] arranges that, and refuses a game whose table is
-//! laid out differently from the file's.
+//! the table's run-length [`Layout`] in the header.  A lookup is one array
+//! read: 3.2 GB for the 595 M info sets of the 200 bb blueprint.
+//! [`CompactPolicy::bind`] makes the game hand out those indices as its keys,
+//! and refuses a game whose table is laid out differently.
 //!
-//! **Hashed** — a bincode `HashMap<u64, Vec<f32>>` (hashed info key → action
-//! distribution); what the `HashMap` trainers write, and what every blueprint
-//! before the dense format is in.  At Slumbot depth that is ~600 M entries:
-//! deserializing it back into a `HashMap` would cost ~3× the file size in
-//! allocator and table overhead, so the loader streams it into three flat
-//! arrays — sorted keys, packed offset+length, and one probability pool — and
-//! looks keys up by binary search.  Still 16 bytes of key and offset per info
-//! set on top of 4 per probability: 16 GB for the same blueprint, five times
-//! the dense form.  `play compact` converts one into the other.
+//! **Hashed** — a bincode `HashMap<u64, Vec<f32>>`; what the `HashMap` trainers
+//! write, and older blueprints.  The loader streams it into three flat arrays
+//! (sorted keys, packed offset+length, probabilities) and looks keys up by
+//! binary search: 16 GB for the same blueprint.  `play compact` converts it.
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -40,23 +33,13 @@ struct Entry {
 
 /// How [`CompactPolicy::probs_or_uniform`] resolved its lookups.
 ///
-/// **Why this is instrumented at all.** `probs_or_uniform` falls back to a
-/// uniform distribution on a miss, silently — no error, no log line. A uniform
-/// fallback is a *reasonable* default and a *catastrophic* steady state: the
-/// bot plays every action equally often and, worse, the Bayes range tracker
-/// updates both players' ranges with those fake likelihoods, so every
-/// downstream re-solve starts from beliefs that were never informed by the
-/// blueprint. A bot in that state looks like it is working. It plays legal
-/// poker, logs no errors, and loses.
+/// `probs_or_uniform` falls back to uniform on a miss, silently.  If every
+/// lookup misses — a `--cap` that disagrees with the trained blueprint is
+/// enough — the bot still plays legal poker and logs no errors, but it plays at
+/// random and its range tracking is fiction.  These counts show that within ten
+/// hands; match results take thousands.
 ///
-/// That failure has already happened once here — a `--cap` mismatch between the
-/// bot and the trained blueprint changed the abstract betting tree, so every
-/// info key missed. It cost roughly two thousand hands to notice. This counter
-/// makes it visible in ten.
-///
-/// Counts are `Relaxed` atomics: they are diagnostics, never control flow, and
-/// exact ordering between them is worth nothing next to keeping the lookup
-/// free of synchronization.
+/// `Relaxed` atomics: diagnostics, never control flow.
 #[derive(Default)]
 pub struct LookupStats {
     hit: AtomicU64,
@@ -422,28 +405,15 @@ fn read_u64(r: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(buf))
 }
 
-/// **Stream** a **hashed** policy — the `HashMap<u64, Vec<f32>>` artifact —
-/// to `path`, one entry at a time: the write counterpart of
-/// [`CompactPolicy::load`], and the reason the two live in the same module —
-/// the byte format is defined once.
+/// **Stream** a **hashed** policy to `path`, one entry at a time: the write
+/// counterpart of [`CompactPolicy::load`].
 ///
-/// ## Why this exists rather than `bincode::serialize(&map)`
+/// Building a `HashMap` and serializing it would need over 30 GB at blueprint
+/// scale **on top of** the regret table, at the very end of a long run.
 ///
-/// The export used to build the whole `HashMap` *and* then hand it to
-/// `bincode::serialize`, which returns a `Vec<u8>` of the entire file. At
-/// blueprint scale (~390 M entries on the last server run, a 9.8 GB artifact)
-/// that is ~23 GB of map plus ~10 GB of byte buffer, **on top of** the regret
-/// table, which is still resident. The peak lands at the very end of a
-/// multi-hour run, so an OOM there costs the whole run. Streaming holds one
-/// entry at a time; the checkpoint path took the same medicine for the same
-/// reason (see `SoaMccfr::save_checkpoint`).
-///
-/// The count prefix is written as a placeholder and patched after the entries
-/// are known, so a caller cannot desync the header from the body by
-/// miscounting. Writes to a temp file and renames, so a crash mid-export leaves
-/// the previous artifact intact.
-///
-/// Returns the number of entries written.
+/// The count prefix is patched after the entries are written, so it cannot
+/// disagree with the body.  Writes to a temp file and renames, so a crash
+/// leaves the previous artifact intact.  Returns the number of entries.
 pub fn write_policy<I>(path: impl AsRef<Path>, entries: I) -> io::Result<u64>
 where
     I: IntoIterator<Item = (u64, Vec<f32>)>,
@@ -541,21 +511,16 @@ pub struct CompactReport {
     pub max_error: f64,
 }
 
-/// Rewrite a **hashed** policy as a **dense** one at `out`, and prove the
-/// result: the file is loaded back and every info set of the game is looked
-/// up in both, which must agree on whether it was trained and, where it was,
-/// on each probability to within one `u16` step.
+/// Rewrite a **hashed** policy as a **dense** one at `out`, then load it back
+/// and compare every info set of the game in both, to within one `u16` step.
 ///
 /// `game` is the game the policy was trained on, with its dense index built
-/// and hashed keys (not [`with_dense_keys`](BlueprintHoldem::with_dense_keys))
-/// — the index says where each info set goes, the hash finds it in `hashed`.
-/// If that is the wrong game (another raise cap, stack depth or bucket count),
-/// entries of the policy match no info set of it; that is an error, and so is
-/// any disagreement in the read-back.  A failed conversion leaves no file.
+/// and hashed keys (not [`with_dense_keys`](BlueprintHoldem::with_dense_keys)).
+/// The wrong game (another raise cap, stack depth or bucket count) is an
+/// error, as is any disagreement.  A failed conversion leaves no file.
 ///
 /// `progress(stage, done, total)` is called now and then with info sets
-/// processed — at blueprint scale each of the two passes is hundreds of
-/// millions of binary searches into the hashed policy.
+/// processed.
 pub fn compact_policy(
     hashed: &CompactPolicy,
     game: &BlueprintHoldem,
@@ -666,9 +631,9 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
-    /// The streamed writer must produce bytes `bincode` still reads back as the
-    /// `HashMap<u64, Vec<f32>>` it replaced — the compatibility claim that lets
-    /// the export skip building the map at all.  Checked *through bincode*, not
+    /// The streamed writer must produce bytes `bincode` reads back as a
+    /// `HashMap<u64, Vec<f32>>` — the compatibility claim that lets the export
+    /// skip building the map at all.  Checked *through bincode*, not
     /// against a byte snapshot, because `HashMap` iteration order is arbitrary.
     #[test]
     fn streamed_writes_stay_bincode_hashmap_compatible() {
@@ -723,8 +688,8 @@ mod tests {
     /// different fixes: a **miss** means the blueprint never trained that info
     /// set (undertrained tail, or the wrong artifact), a **width mismatch**
     /// means the key resolved into a differently-shaped game (a `--cap` or
-    /// `--stack-bb` that disagrees with training). Lumping them together would
-    /// have made the `--cap` incident look like sparse coverage.
+    /// `--stack-bb` that disagrees with training). Lumped together, a wrong
+    /// `--cap` would look like sparse coverage.
     #[test]
     fn lookup_counts_separate_hits_misses_and_width_mismatches() {
         let p = CompactPolicy::from_entries(vec![(5, vec![0.9, 0.1]), (9, vec![0.3, 0.3, 0.4])]);
@@ -935,7 +900,7 @@ mod tests {
     }
 
     /// Train the tiny game and export its strategy both ways: the dense file
-    /// straight from the table, the hashed one as the trainer used to write it.
+    /// straight from the table, and the hashed one.
     fn trained_tiny(dense: &Path, hashed: &Path) -> SoaMccfr<BlueprintHoldem> {
         let mut soa: SoaMccfr<BlueprintHoldem> =
             SoaMccfr::with_seed(tiny_game(2).with_indexing(), Variant::Dcfr(Discount::RECOMMENDED), 3);
@@ -1012,7 +977,7 @@ mod tests {
         std::fs::remove_file(&hashed_path).ok();
 
         // Deeper stacks: a different betting tree, so the file's rows are not
-        // this game's info sets.  With hashed keys this loaded and missed.
+        // this game's info sets.  Hashed keys would load and then miss.
         let err = dense.bind(tiny_game(8)).err().expect("a different tree must not bind");
         assert!(err.contains("different game"), "{err}");
         // A game that cannot have a dense index at all (no raise cap).

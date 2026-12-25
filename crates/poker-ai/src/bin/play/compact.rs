@@ -7,22 +7,19 @@ use poker_ai::util::cli::{data_dir, flag};
 
 use super::{cap_flag, fmt_bytes, load_game, load_policy, policy_path, validate};
 
-/// Convert a blueprint strategy stored under hashed keys (every blueprint
-/// trained before the dense format, and anything the `HashMap` trainer
-/// writes) into the dense format — about a fifth of the size on disk and in
-/// `play`'s memory, with identical lookups to within one `u16` step.
+/// Convert a blueprint strategy stored under hashed keys (what the `HashMap`
+/// trainer writes, and older blueprints) into the dense format — about a fifth
+/// of the size, with identical lookups to within one `u16` step.
 ///
-/// The flags must describe the game the blueprint was trained on, as for any
-/// `play` command; the conversion fails, leaving no file, if they do not.
-/// The result is read back and every info set compared against the original
-/// before it is reported as written.  The original is never touched: play
-/// the new file with `--policy=PATH`, or move it into place yourself.
+/// The flags must describe the game the blueprint was trained on; the
+/// conversion fails, leaving no file, if they do not.  Every info set is read
+/// back and compared.  The original is never touched: play the new file with
+/// `--policy=PATH`, or move it into place yourself.
 ///
 ///   play compact [--data=DIR --stack-bb=N --cap=N|P,F,T,R --policy=PATH --out=PATH]
 ///
-/// `--out` defaults to `DATA/blueprint_holdem_dense.bin`.  Needs the hashed
-/// policy in memory plus the dense one (≈ 16 GB + 3 GB at 595 M info sets),
-/// and makes two passes of binary searches over it — minutes, not seconds.
+/// `--out` defaults to `DATA/blueprint_holdem_dense.bin`.  Needs both policies
+/// in memory (≈ 16 GB + 3 GB at 595 M info sets) and takes minutes.
 pub(super) fn run(args: &[String]) {
     validate(args, &["data", "stack-bb", "cap", "policy", "out"], 0);
     let dir = data_dir(args);

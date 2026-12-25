@@ -1,29 +1,18 @@
 //! Benchmark: OCHS river feature vs scalar equity-vs-uniform, at equal bucket
 //! count — and what it means for RAM.
 //!
-//! The river abstraction's job is to merge hands the solver can treat
-//! identically.  The *current* river feature is a single scalar: equity vs a
-//! **uniform** random opponent, clustered by the exact 1-D DP (`cluster_1d`).
-//! But a real opponent's range is **not** uniform, and two hands with the same
-//! equity-vs-uniform can have very different equity vs a value range or a bluff
-//! range (a thin made hand beats bluffs but loses to value; a rivered draw is
-//! the reverse).  The scalar feature is blind to that distinction and buckets
-//! them together.
+//! The scalar feature, equity vs a **uniform** opponent, buckets together a thin
+//! made hand (beats bluffs, loses to value) and a hand with the opposite profile.
+//! OCHS (Opponent Cluster Hand Strength) scores equity against each of `OCHS_K`
+//! opponent **strength tiers** instead, clustered by K-Means++.
 //!
-//! OCHS (Opponent Cluster Hand Strength) instead scores a hand's equity against
-//! each of `OCHS_K` opponent **strength tiers** — an 8-dim feature, clustered by
-//! K-Means++.  This benchmark measures whether that buys better buckets, using a
-//! held-out, *structurally defined* set of non-uniform opponent ranges (pairs,
-//! any-ace, suited broadways, suited connectors, low offsuit) — ranges that are
-//! independent of the equity octiles OCHS is built from, so the comparison is
-//! fair.  The quality metric is the within-bucket RMSE of equity-vs-each-range:
-//! lower means the bucketing better preserves strategically relevant
-//! distinctions.
+//! The metric is the within-bucket RMSE of equity against a held-out set of
+//! non-uniform ranges (pairs, any-ace, suited broadways, suited connectors, low
+//! offsuit), which are independent of the tiers OCHS is built from.  Lower is
+//! better.
 //!
-//! Note: `cluster_1d` is globally optimal in 1-D, while K-Means++ on the 8-dim
-//! OCHS feature is only a local optimum (single fixed seed here, as in
-//! production).  So any OCHS win reported here is a *lower bound* — a better
-//! k-means seed could only widen it.
+//! `cluster_1d` is globally optimal while K-Means++ is a local optimum, so any
+//! OCHS win here is a *lower bound*.
 //!
 //! Run: cargo run --release --example bench_ochs [boards] [seed]
 

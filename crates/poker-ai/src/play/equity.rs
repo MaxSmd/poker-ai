@@ -1,15 +1,12 @@
 //! All-in equity of a concrete hand against a belief range.
 //!
-//! The playing agent needs this exactly when the abstract tracker has desynced:
-//! the opponent raised past the blueprint's raise cap, the abstraction has no
-//! node for the spot, and a blueprint lookup is therefore impossible.  Without
-//! it the agent has nothing to reason with and must guess.
+//! Used when the abstract tracker has desynced (see
+//! [`TrackingCounts`](crate::play::bot::TrackingCounts)) and a blueprint lookup
+//! is impossible.
 //!
-//! The value returned is *all-in* equity — it assumes the board runs out with
-//! no further betting.  That understates the value of calling with a drawing
-//! hand that could win more later, but a desync only happens deep in a raise
-//! war, where the bet faced is large relative to the stacks behind and the
-//! all-in approximation is close.
+//! *All-in* equity assumes the board runs out with no further betting.  That is
+//! close after the raise war a desync needs, where the bet faced is large
+//! relative to the stacks behind.
 //!
 //! Reach vectors use the crate-wide combo ordering (`util::combos`, shared by
 //! [`board_cfvs`] and [`BeliefState`]).
@@ -173,10 +170,9 @@ mod tests {
 
     #[test]
     fn bottom_pair_folds_to_a_shoving_range_where_a_set_calls() {
-        // The shape of the -200bb Qs3d Slumbot loss: board 9c 3h 2c, facing a
-        // near-stack shove.  Against the range that actually shoves there, the
-        // old code called with bottom pair; the pot odds of calling a shove into
-        // a small pot are around 0.45.
+        // Board 9c 3h 2c, facing a near-stack shove.  Against the range that
+        // actually shoves there, bottom pair is far short of the ~0.45 pot odds
+        // of calling a shove into a small pot; a set is far past them.
         let board = [make_card(7, 0), make_card(1, 2), make_card(0, 0)]; // 9c 3h 2c
         let shoving = BeliefState::from_hands(&[
             [make_card(7, 1), make_card(7, 3)],   // 99 -- top set

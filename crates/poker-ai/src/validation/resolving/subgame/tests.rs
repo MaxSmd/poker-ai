@@ -199,8 +199,8 @@ fn off_tree_overbet_pot_river_resolves_low_exploitability() {
 
 #[test]
 fn dcfr_fallback_resolves_the_subgame() {
-    // The multiway fallback path (plan caveat): the same subgame tree solved
-    // with DCFR instead of predictive RM⁺.  Validated heads-up (we have no
+    // The multiway fallback path: the same subgame tree solved with DCFR
+    // instead of predictive RM⁺.  Validated heads-up (we have no
     // multiway subgame yet) — it must reach a near-optimal strategy too.
     let (b0, b1) = duel_ranges();
     let leaf = CheckdownLeafEval::new();
@@ -312,7 +312,7 @@ fn flop_subgame_cuts_at_turn_and_resolves() {
     walk(&sg, &sg.root());
 }
 
-// ----- Finding #1: multi-valued leaf states -----
+// ----- Multi-valued leaf states -----
 
 fn turn_board_with_hole_room() -> [u8; 5] {
     // A♣ K♦ 9♥ 4♠ + (river unknown) — a depth-limit cut at the river.

@@ -1,22 +1,17 @@
 //! Exact best response and exploitability for small games.
 //!
 //! In a two-player zero-sum game the *exploitability* of a strategy profile is
-//! the average amount each player can gain by deviating to a best response.
-//! Unlike Local Best Response (a sampled lower bound), this is the
-//! exact value — feasible only because the validation games are tiny — and it
-//! is what proves the solver has actually reached the known equilibrium.
+//! the average amount each player can gain by deviating to a best response.  This
+//! is the exact value, feasible only because the validation games are tiny.
 //!
 //! ## Why this is not a per-node maximization
 //!
-//! A best response must commit a single action per *information set*, not per
-//! history.  Taking the max action independently at each history would give the
-//! responder clairvoyant power it does not have (seeing the opponent's private
-//! card) and overstate exploitability.  So the responder's action at an info
-//! set `I` is the argmax of the counterfactual value summed over every history
-//! in `I`, weighted by the opponent-and-chance reach probability of that
-//! history.  Because the games have perfect recall, an info set's optimal
-//! action depends only on *deeper* info sets, so the decisions resolve
-//! recursively with memoization and no fixpoint iteration.
+//! A best response commits a single action per *information set*.  Taking the max
+//! at each history would let the responder see the opponent's private card and
+//! overstate exploitability.  So its action at an info set `I` is the argmax of
+//! the counterfactual value summed over every history in `I`, weighted by the
+//! opponent-and-chance reach.  With perfect recall that depends only on *deeper*
+//! info sets, so it resolves recursively with memoization.
 
 use std::collections::HashMap;
 

@@ -17,15 +17,11 @@ use crate::util::hash::Fnv1a;
 /// cap, mapping every reachable decision **history** to a dense sequence id — the
 /// backbone of the flat SoA info-set index.
 ///
-/// The key fact that makes this exact: legal actions depend only on the *public*
-/// chip state (pot / current bet / stacks / street), never on card identities.
-/// So one skeleton deal enumerates every betting sequence the solver can ever
-/// reach, and a dense info-set index is simply `sequence_offset + card_bucket`,
-/// where the card bucket ranges over `0..buckets_for(street)`.  This partitions
-/// information sets **identically** to the `HashMap` key
-/// `info_key_for` (which keys on
-/// `player + visible + bucket + history`, and player/visible are themselves pure
-/// functions of the history) — proven by `indexed_partition_matches_info_key`.
+/// Legal actions depend only on the *public* chip state, never on card
+/// identities, so one skeleton deal enumerates every betting sequence, and the
+/// info-set index is `sequence_offset + card_bucket`.  This partitions
+/// information sets **identically** to the `HashMap` key `info_key_for` — proven
+/// by `indexed_partition_matches_info_key`.
 pub(super) struct Indexing {
     /// Per decision node: child node id for each action index (`-1` = the action
     /// leads to a terminal, i.e. no child decision node).
@@ -152,8 +148,7 @@ impl BlueprintHoldem {
 
     /// Reconstruct the `HashMap` info key for a dense index, so an SoA-trained
     /// strategy exports to the **same** `HashMap<u64, _>` artifact as the
-    /// `HashMap`-solver path (identical bytes — see
-    /// `info_key_for`).
+    /// `HashMap`-solver path (identical bytes — see `info_key_for`).
     pub fn info_key_at(&self, index: usize) -> u64 {
         if self.dense_keys {
             return index as u64;
@@ -183,15 +178,13 @@ impl BlueprintHoldem {
 
 impl BlueprintHoldem {
     /// The dense info-set index of `player` holding a hand in card `bucket`
-    /// at `history` — the dense-key form of the info key, for callers that
-    /// have a history rather than a cursor (play, evaluation).  Walks the
-    /// tree from the root along `history`.
+    /// at `history`, for callers that have a history rather than a cursor (play,
+    /// evaluation).
     ///
     /// [`NO_INFO_SET`](super::NO_INFO_SET) if the abstract game has no such
     /// info set: the history leaves the tree, `player` does not act with
-    /// `visible` board cards there, or `bucket` is not one of the street's
-    /// (an uncovered hand's raw index).  Each would otherwise land on some
-    /// *other* info set's index, and a lookup would return its strategy.
+    /// `visible` board cards there, or `bucket` is not one of the street's.  Each
+    /// would otherwise return some *other* info set's strategy.
     pub(super) fn dense_key(&self, player: usize, visible: usize, bucket: u64, history: &[u8]) -> u64 {
         let idx = self.indexing();
         if idx.children.is_empty() {

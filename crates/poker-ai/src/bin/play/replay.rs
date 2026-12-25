@@ -1,15 +1,12 @@
 //! `play replay` — what the agent would do in logged spots.
 //!
-//! Win rates need tens of thousands of hands to tell two configurations
-//! apart; the agent's action distribution in one specific spot needs only the
-//! spots themselves.  This replays logged Slumbot hands up to a chosen
-//! decision of ours and records the distribution the agent would draw from
-//! there, under whatever bot flags it is given.
+//! Win rates need tens of thousands of hands to tell two configurations apart;
+//! the agent's action distribution in one spot needs only the spots.  This
+//! replays logged Slumbot hands up to a chosen decision of ours and records the
+//! distribution the agent would draw from there, under the given bot flags.
 //!
-//! Every earlier decision of ours is replayed with the move actually logged
-//! ([`Bot::act_forced`]), so the agent's ranges, carried values and abstract
-//! mirror follow the real hand; Slumbot's actions are fed as observed
-//! events, exactly as in a live match.
+//! Our earlier decisions are replayed as logged ([`Bot::act_forced`]), so the
+//! agent's ranges, carried values and abstract mirror follow the real hand.
 //!
 //! ```text
 //! play replay --spots=SPOTS.jsonl --out=TRACE.jsonl [bot flags]
@@ -20,8 +17,8 @@
 //! measure.  Each output line repeats the spot's `i`, `hole`, `board` and the
 //! logged move, and adds the agent's probability of folding, calling,
 //! checking and raising there, which path decided (resolve / search /
-//! blueprint / desynced), and how long that decision took (`secs`).  `scripts/replay_spots.py summarize` turns traces into the
-//! comparison table.
+//! blueprint / desynced), and how long that decision took (`secs`).
+//! `scripts/replay_spots.py summarize` turns traces into the comparison table.
 
 use std::io::{BufRead, BufReader, Write};
 

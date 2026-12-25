@@ -344,8 +344,8 @@ mod tests {
     }
 
     /// A move after the hand is over has no actor.  The reference parser lets
-    /// a check through with a nonsense position; a bet there indexed the chip
-    /// arrays with position −1 and panicked, taking the whole match down on
+    /// a check through with a nonsense position; a bet there would index the
+    /// chip arrays with position −1 and panic, taking the whole match down on
     /// one malformed server string.  It must be an ordinary error.
     #[test]
     fn a_move_after_the_hand_ended_is_an_error_not_a_panic() {

@@ -29,7 +29,6 @@
 //! Kuhn Poker has a known family of Nash equilibria with game value
 //! **−1/18 ≈ −0.0556** to the first player.  At equilibrium the exploitability
 //! (NashConv / 2) is zero, so a correct solver must drive it below any small ε.
-//! This is validation protocol step 1.
 
 use crate::games::Game;
 

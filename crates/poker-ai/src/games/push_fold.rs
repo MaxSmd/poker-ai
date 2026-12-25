@@ -1,28 +1,20 @@
-//! Heads-up push/fold NLHE — the first *converging* blueprint over real
-//! mechanics.
+//! Heads-up push/fold NLHE — a small blueprint that converges on a laptop.
 //!
-//! [`super::blueprint::BlueprintHoldem`] is the full game, but it cannot
-//! converge locally: without a complete postflop card abstraction (the
-//! cloud-scale equity precompute), every randomly-dealt board mints fresh,
-//! once-visited postflop information sets and the tree never plateaus.  Push/fold
-//! removes the problem at the root: at every decision the only choices are
-//! **fold** or **commit all-in**.  The flat-call / limp line — the sole source
-//! of postflop play — is gone, so the tree is two levels deep at *any* stack
-//! depth:
+//! At every decision the only choices are **fold** or **commit all-in**, so
+//! there is no postflop play and no card abstraction to build, and the tree is
+//! two levels deep at *any* stack depth:
 //!
 //! ```text
 //!   SB:  fold  | shove
 //!   BB (vs shove):  fold | call
 //! ```
 //!
-//! That is ~169 + 169 information sets (one decision per suit-canonical starting
-//! hand per player), it plateaus, and it has a well-known Nash solution to
-//! validate against — exactly the "prove it on a known-solution game
-//! first" discipline, now over the real `poker-core` engine: the all-in runout
-//! and showdown come from the real evaluator, and payoffs are real chip deltas.
+//! That is ~169 + 169 information sets with a well-known Nash solution to
+//! validate against, over the real `poker-core` engine: runout, showdown and
+//! payoffs are the real ones.
 //!
-//! Chance (the full deal) is sampled, not enumerated, so the game reuses the
-//! same [`Game::sample_chance`] path the blueprint introduced.
+//! Chance (the full deal) is sampled, not enumerated, as in
+//! [`super::blueprint::BlueprintHoldem`] ([`Game::sample_chance`]).
 
 use poker_core::action::Action;
 use poker_core::legal_actions;
@@ -560,7 +552,7 @@ mod tests {
     fn soa_converges_like_the_hashmap_solver() {
         // The flat f32 SoA store reaches the same push/fold solution as the f64
         // HashMap reference (within tolerance — f32 storage and a separate code
-        // path mean it is not bit-identical, see the module note).
+        // path mean it is not bit-identical).
         let iters = 150_000;
         let cfg = || PushFoldHoldem::new(40, 2, 1, 0);
 
@@ -623,8 +615,7 @@ mod tests {
         }
     }
 
-    /// The push/fold equilibrium is computed without the curated-deal trick, so
-    /// it doubles as a reusable fixture for later checks.
+    /// Every info set's average strategy covers both actions and sums to 1.
     #[test]
     fn average_strategy_is_valid_distribution() {
         let game = PushFoldHoldem::new(30, 2, 1, 0);

@@ -4,7 +4,7 @@
 //!
 //! | Street  | Sizes (pot fractions)              |
 //! |---------|------------------------------------|
-//! | Preflop | fixed open/3-bet/4-bet multiples   |
+//! | Preflop | 0.40 (a min-raise open), 1.0, 2.0  |
 //! | Flop    | 0.33, 0.67, 1.0                    |
 //! | Turn    | 0.50, 0.75, 1.0                    |
 //! | River   | 0.50, 0.75, 1.0, 1.5 (overbet)     |
@@ -19,15 +19,9 @@
 pub const FLOP_BET_FRACS: &[(u32, u32)] = &[(33, 100), (67, 100), (1, 1)];
 pub const TURN_BET_FRACS: &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1)];
 pub const RIVER_BET_FRACS: &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1), (3, 2)];
-/// Preflop uses the same pot-fraction logic. The smallest size is `(2,5)` so
-/// it resolves to EXACTLY a min-raise (2 BB) rather than 2.5 BB: the BB
-/// defense chart showed the blueprint's smallest-open node folding real
-/// hands 90%+ (K3o, Q5o) despite that node carrying a wide, representative
-/// range — the abstract equilibrium itself over-folds, not a translation
-/// artifact (2.5bb opens WERE wide: 43% combo-weighted usage). A true
-/// min-open removes the residual translation stretch (every real min-open
-/// no longer rounds up past its natural abstract size) while the retrain
-/// this accompanies (finer postflop buckets) targets the equilibrium itself.
+/// Preflop uses the same pot-fraction logic.  The smallest size is `(2, 5)`, so
+/// the smallest open is EXACTLY a min-raise (2 BB): a real min-open maps onto
+/// its own size instead of being rounded up to a larger one.
 pub const PREFLOP_BET_FRACS: &[(u32, u32)] = &[(2, 5), (1, 1), (2, 1)];
 
 /// Compute abstract raise amounts (as total bet levels, not increments) for
@@ -112,11 +106,10 @@ pub fn abstract_bet_size(pot: u32, current_bet: u32, raw_bet: u32, min_raise: u3
 /// f(x) = (hi − x)(1 + lo) / ((hi − lo)(1 + x))
 /// ```
 ///
-/// This is the unique mapping under which the caller of a half-street game is
-/// indifferent at the boundary sizes, and it is far harder to exploit than
-/// deterministic nearest-size mapping (which an opponent games by betting just
-/// past the midpoint).  `f(lo) = 1`, `f(hi) = 0`, monotone in between; `x`
-/// outside `[lo, hi]` clamps to the nearer endpoint.
+/// The caller of a half-street game is indifferent at the boundary sizes, which
+/// makes it far harder to exploit than nearest-size mapping (an opponent games
+/// that by betting just past the midpoint).  `x` outside `[lo, hi]` clamps to
+/// the nearer endpoint.
 pub fn pseudo_harmonic_weight(lo: f64, hi: f64, x: f64) -> f64 {
     debug_assert!(lo <= hi, "lo ({lo}) must not exceed hi ({hi})");
     if hi - lo < 1e-12 || x <= lo {

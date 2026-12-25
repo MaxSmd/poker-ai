@@ -3,22 +3,11 @@
 //! Records a *delta* of the mutable fields that changed during each
 //! `apply_action` call so that `undo_action` can restore the state exactly.
 //!
-//! ## Delta layout (compared to the old full-snapshot approach)
-//!
-//! The old full-snapshot stored **three** `[u32; MAX_PLAYERS]` arrays (stacks,
-//! street_bets, total_committed) regardless of the action.  Only one player's
-//! values ever change per action, so we now store:
-//!   - The acting player's index (1 byte)
-//!   - That player's old stack / street_bet / total_committed (3 × 4 bytes)
-//!   - All scalar fields that may change (≈14 bytes)
-//!   - An `old_street_bets` array used **only** when the betting round closes
-//!     and `advance_street` resets every player's street bet to zero.
-//!
-//! Typical record size: ~60 bytes vs ~88 bytes for the old snapshot.
-//! With a 256-deep pre-allocated stack this is ~15 KB vs ~22 KB per
-//! `GameState`.
-//!
-//! The stack is pre-allocated; `push` and `pop` do not allocate.
+//! Only one player's chips change per action, so a record holds that player's
+//! index and old chip values, the scalar fields, and an `old_street_bets` array
+//! used **only** when the betting round closes and every street bet resets to
+//! zero.  That is ~60 bytes a record, ~15 KB per `GameState` for the
+//! pre-allocated 256-deep stack; `push` and `pop` do not allocate.
 
 use crate::action::Action;
 use crate::state::MAX_PLAYERS;

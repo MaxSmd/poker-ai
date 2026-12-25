@@ -1,18 +1,15 @@
 //! Suit-isomorphic canonicalization.
 //!
-//! Poker has no inherent suit ordering: a hand and board are strategically
-//! identical to any relabeling of their suits.  Mapping every `(hole, board)` to
-//! a single canonical form collapses that symmetry so the compute-bound equity
-//! work is done once per *distinct* situation.
+//! A hand and board are strategically identical under any relabeling of the
+//! suits.  Mapping them to one canonical form means the equity work is done once
+//! per *distinct* situation.
 //!
-//! [`canonical_key`] is the lexicographically-smallest packed representation over
-//! all 24 suit permutations (hole and board kept as separate sorted groups).  It
-//! is **allocation-free** — a `const` permutation table and fixed stack buffers,
-//! returning a packed `u64` — and serves as the correctness oracle for the dense
-//! [`HandIndexer`](super::hand_index::HandIndexer) that production code keys on.
+//! [`canonical_key`] is the lexicographically smallest packed form over all 24
+//! suit permutations (hole and board as separate sorted groups).  It is the
+//! correctness oracle for the dense [`HandIndexer`](super::hand_index::HandIndexer)
+//! that production code keys on.
 //!
-//! [`preflop_index`] is the direct 169-class map for the pre-flop hot path: a
-//! handful of comparisons, no permutation loop.
+//! [`preflop_index`] is the direct 169-class map for the pre-flop hot path.
 
 use poker_core::{make_card, rank_of, suit_of};
 

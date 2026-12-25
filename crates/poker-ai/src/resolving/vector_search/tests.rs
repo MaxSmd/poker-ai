@@ -145,8 +145,7 @@ fn vector_search_with_a_checkdown_continuation_matches_the_oracle() {
 }
 
 /// A deep flop with full ranges and K = 4: valid distributions for every
-/// hand, and no hand is left untrained — the property the sampled search
-/// lacked.  The report renders.
+/// hand, and no hand is left untrained.  The report renders.
 #[test]
 fn four_continuation_flop_search_trains_every_hand() {
     let board = [

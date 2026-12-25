@@ -258,10 +258,6 @@ pub fn run_soa(args: &[String]) {
     });
 }
 
-/// Load the abstracted heads-up
-/// [`BlueprintHoldem`](poker_ai::games::blueprint::BlueprintHoldem) for a real full-game training
-/// run: equal `stack` chips, raise abstraction capped at `cap` raises/street, and
-/// whatever per-street `{flop,turn,river}_buckets.bin` maps exist in `dir`
 /// Render the SB opening shove range as a 13×13 grid (upper triangle = suited)
 /// from a HashMap-keyed average strategy.
 fn print_shove_chart(stack: u32, avg: &HashMap<u64, Vec<f32>>) {

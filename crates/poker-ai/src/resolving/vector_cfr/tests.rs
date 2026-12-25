@@ -80,7 +80,7 @@ fn duel_ranges() -> [BeliefState; 2] {
 
 #[test]
 fn vectorized_resolve_agrees_with_explicit_oracle() {
-    // The headline #2 cross-check: the vectorized public-tree solver and the
+    // The main cross-check: the vectorized public-tree solver and the
     // explicit-deal Subgame solve the SAME river game.  The vectorized
     // strategy, scored inside the explicit oracle by exact best response,
     // must reach the same near-optimal exploitability.
@@ -125,7 +125,7 @@ fn vectorized_turn_resolve_agrees_with_explicit_oracle() {
 
 #[test]
 fn k_continuation_inserts_a_chooser_node_owned_by_the_opponent() {
-    // Fast structural guard for the finding-#1 wiring (the exploitability
+    // Fast structural guard for the continuation wiring (the exploitability
     // cross-check below proves the semantics but is minutes-slow): a K > 1
     // turn resolve must insert, at its depth-limit leaf, a continuation-choice
     // Decision owned by the chooser with one `RunoutShowdown` child per scale
@@ -177,7 +177,7 @@ fn k_continuation_inserts_a_chooser_node_owned_by_the_opponent() {
 #[ignore = "K-aware turn resolve + two exact-BR passes over the multi-valued \
             oracle is minutes-slow; k_continuation_inserts_a_chooser_node guards the wiring"]
 fn vectorized_multi_continuation_is_more_robust_than_single() {
-    // Finding #1, vectorized: a turn resolve that lets the opponent pick among
+    // A turn resolve that lets the opponent pick among
     // K continuations at the depth-limit leaf is less exploitable — measured
     // IN the explicit K-continuation oracle by exact BR (which may choose
     // continuations adversarially) — than one resolved assuming a single
@@ -250,17 +250,13 @@ fn resolve_is_bit_identical_across_thread_counts() {
 #[ignore = "four K-aware turn resolves + four exact-BR passes; run by hand when \
             re-tuning the continuation set"]
 fn continuation_count_robustness_sweep() {
-    // How much of K = 4's robustness does K = 2 buy?  K is a direct multiplier
-    // on depth-cut leaf count, and a turn leaf costs 48 runout tier walks
-    // against a river leaf's one — so halving K halves the dominant term in a
-    // turn/flop resolve.  Every candidate is scored in the SAME K = 4 oracle
-    // (the opponent may still adapt among all four continuations), so this
-    // measures robustness to an adversary the K = 2 resolve cannot see.
+    // How much of K = 4's robustness does K = 2 buy?  K multiplies the leaf
+    // count, so halving it halves the dominant cost of a turn/flop resolve.
+    // Every candidate is scored in the SAME K = 4 oracle, where the opponent
+    // may still adapt among all four continuations.
     //
-    // Measured: K=4 0.00037 bb, K=2 [0, 1.5] 1.13336, K=2 [0, 3.0] 1.72399,
-    // K=1 1.37349.  **Robustness is not gradual in K** — halving it gives back
-    // ~all of the 3700× K=4 buys, and the bracketing pair is WORSE than not
-    // modelling continuations at all.  So K is not a knob for buying back
+    // Almost none: K = 2 is about as exploitable as K = 1, or worse
+    // (`docs/measurements.md`).  So K is not a knob for buying back
     // turn/flop resolve cost; leaf-evaluation throughput is.
     use crate::validation::resolving::leaf_eval::MultiContinuationLeaf;
     let beliefs = duel_ranges();
@@ -382,27 +378,16 @@ fn vectorized_solves_full_ranges_the_explicit_solver_cannot() {
 #[ignore = "iteration-budget sweep: several resolves plus exact-BR passes; run by \
             hand when tuning `play --iters`"]
 fn river_resolve_iteration_budget_sweep() {
-    // What does `play`'s default `--iters=1500` actually buy?  It is a linear
-    // multiplier on every river decision the deployed bot makes — 3.8 ms/iter
-    // measured, so 5.7 s/decision at the default, which `bench_resolve_cost`
-    // itself labels UNUSABLE LIVE.  If the strategy stops moving at a few
-    // hundred iterations the default is pure latency, and cutting it makes the
-    // bot deployable *and* every Slumbot A/B ~5× cheaper.
+    // Does the strategy stop moving before `play`'s default `--iters=1500`?
+    // If so, the rest is pure latency on every river decision.  Two views:
     //
-    // Two views, because neither alone answers the production question:
+    //  A. **Quality** — a 20 bb duel river scored by exact best response in the
+    //     `Subgame` oracle: real exploitability, but a far smaller tree.
+    //  B. **Settling** — a 200 bb full-range river, capped like the bot's own
+    //     resolve, comparing each budget's average strategy with a
+    //     high-iteration reference.  No oracle exists at this size.
     //
-    //  A. **Quality, with ground truth** — a 20 bb duel river scored by exact
-    //     best response inside the explicit `Subgame` oracle.  Real
-    //     exploitability, but a far smaller tree than production.
-    //  B. **Settling, at production shape** — a 200 bb full-range river, capped
-    //     like the bot's own resolve, comparing each budget's average strategy
-    //     against a high-iteration reference.  No oracle exists at this size
-    //     (that is why `vectorized_solves_full_ranges_the_explicit_solver_cannot`
-    //     is a throughput demo, not a quality one), so "has it stopped moving"
-    //     is the strongest available signal.
-    //
-    // Reported, not asserted, except for the two ends: this is a tuning tool,
-    // and the operator picks the knee off the printed curve.
+    // A tuning tool: the curve is printed, and only its two ends are asserted.
     use std::time::Instant;
 
     const BUDGETS: [u64; 6] = [50, 100, 200, 400, 800, 1500];
@@ -825,8 +810,7 @@ fn full_river_turn_resolve_is_near_equilibrium_in_the_true_game() {
 // Continual re-solving: the vectorized CFV gadget.
 // ------------------------------------------------------------------
 
-/// The safety + no-distortion gate for the vectorized gadget (mirrors the
-/// explicit `gadget.rs`/`continual.rs` tests):
+/// The safety + no-distortion gate for the vectorized gadget:
 ///
 /// 1. extracted CFVs are consistent — their reach-weighted mean equals the
 ///    profile's value for the opponent in the explicit oracle;
@@ -886,10 +870,10 @@ fn gadget_resolve_is_safe_and_true_cfvs_do_not_distort() {
     let strat_b = gadget.into_resolved().strategy;
 
     // Safety AND no-distortion are both measured by the opponent's exact
-    // BR against OUR deployed strategy (the Step-27 lesson: full-profile
-    // exploitability is spuriously high here, because the opponent's own
-    // emitted betting strategy is untrained on hands the gadget would
-    // Terminate — junk we never deploy).  No better than the bootstrap =
+    // BR against OUR deployed strategy (full-profile exploitability is
+    // spuriously high here, because the opponent's own emitted betting
+    // strategy is untrained on hands the gadget would Terminate — junk we
+    // never deploy).  No better than the bootstrap =
     // safe; no more than ε worse = the near-equilibrium CFVs did not
     // distort our side of the resolve.
     let br_vs_boot = best_response_value(&oracle, opp, &strat_a);
@@ -928,8 +912,7 @@ fn full_river_strategies_are_valid_distributions() {
 /// CFV times the mass of our hands taking that action.  Pins
 /// `opponent_cfvs_after` to the same extraction as `opponent_cfvs`, and
 /// shows the child values really differ from the root's — carrying the root
-/// forward (the old behavior) constrains the next resolve with the wrong
-/// numbers.
+/// forward would constrain the next resolve with the wrong numbers.
 #[test]
 fn child_carries_decompose_the_root_carry() {
     let beliefs = duel_ranges();
@@ -1052,7 +1035,9 @@ fn a_solve_after_the_opponents_action_is_the_plain_solve_below_it() {
     let beliefs = mixed_ranges();
     let root = public_root(river_board(), 30);
     let (opp, me) = (root.current_player(), 1 - root.current_player());
-    let cfg = ResolveConfig::capped(2);
+    // Uncapped: a cap does not count the observed action (see below), which
+    // the plain solve cannot know.
+    let cfg = ResolveConfig::default();
     let mut plain = VectorCfr::new(&root, &beliefs, &cfg);
     plain.run(300);
     let menu = plain.decision_actions().to_vec();
@@ -1106,6 +1091,57 @@ fn an_observed_bet_joins_the_menu_in_order() {
     assert_eq!(menu(Action::Raise(250))[4..6], [Action::Raise(250), Action::Raise(300)]);
     assert_eq!(menu(Action::Raise(380))[5..], [Action::Raise(380), Action::AllIn]);
     assert_eq!(menu(Action::Check), plain);
+}
+
+/// The raise cap bounds what may follow the observed action, not the action
+/// itself: after a bet we choose from the same menu, over the same tree, as a
+/// solve rooted at our own decision.
+#[test]
+fn the_observed_bet_does_not_count_against_the_raise_cap() {
+    let beliefs = duel_ranges();
+    let root = public_root(river_board(), 600);
+    let bet = Action::Raise(legal_raise(&root));
+    let mut ours = root.clone();
+    ours.apply_action(bet);
+    for cap in 0..=3 {
+        let cfg = ResolveConfig::capped(cap);
+        let after = VectorCfr::after_opponent(&root, &beliefs, &cfg, bet);
+        let direct = VectorCfr::new(&ours, &beliefs, &cfg);
+        assert_eq!(after.decision_actions(), direct.decision_actions(), "cap {cap}");
+        assert_eq!(subtree(&after, after.decision), subtree(&direct, direct.root), "cap {cap}");
+        let raises = after.decision_actions().iter().any(|a| matches!(a, Action::Raise(_)));
+        assert_eq!(raises, cap > 0, "cap {cap}");
+    }
+}
+
+/// The smallest bet the engine offers at `gs`.
+fn legal_raise(gs: &GameState) -> u32 {
+    let to = |a: &Action| match a {
+        Action::Raise(to) => Some(*to),
+        _ => None,
+    };
+    poker_core::legal_actions(gs).iter().find_map(to).expect("a sized bet")
+}
+
+/// Nodes in the tree below and including `node`.
+fn subtree(s: &VectorCfr, node: usize) -> usize {
+    match &s.kinds[node] {
+        NodeKind::Decision { children, .. } => 1 + children.iter().map(|&c| subtree(s, c)).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+/// Cap 0 drops the voluntary all-in from the menu, but an opponent can still
+/// shove: the solve must take it and answer with a fold or a call.
+#[test]
+fn an_observed_shove_joins_a_menu_the_cap_dropped_it_from() {
+    let beliefs = duel_ranges();
+    let root = public_root(river_board(), 600);
+    let cfg = ResolveConfig::capped(0);
+    assert_eq!(VectorCfr::new(&root, &beliefs, &cfg).decision_actions(), [Action::Check]);
+    let mut s = VectorCfr::after_opponent(&root, &beliefs, &cfg, Action::AllIn);
+    s.run(5);
+    assert_eq!(s.decision_actions(), [Action::Fold, Action::AllIn], "all-in is the call here");
 }
 
 /// The blueprint's river values against this solver's own evaluator: before

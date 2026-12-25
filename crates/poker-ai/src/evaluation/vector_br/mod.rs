@@ -1,42 +1,29 @@
 //! Vectorized best response against a trained blueprint — the abstract-game
-//! exploitability evaluator that replaces the broken sampled `--expl` number.
+//! exploitability evaluator.
 //!
-//! Walks the blueprint's own abstract betting tree (same `capped_legal` menus,
-//! same raise bookkeeping, same info keys as training) carrying a 1326-entry
-//! opponent-reach vector, and computes the exact best response of one player
-//! against the blueprint strategy of the other:
+//! Walks the blueprint's own abstract betting tree with a 1326-entry
+//! opponent-reach vector and computes the best response of one player against the
+//! blueprint strategy of the other:
 //!
 //! * **betting** — exact: every abstract line is enumerated;
-//! * **ranges** — exact: all 1326×1326 hand pairs via reach vectors, card
-//!   removal by blocker-corrected sweeps ([`PreparedShowdown`](crate::abstraction::features::PreparedShowdown)) at showdowns
-//!   and inclusion–exclusion at folds;
-//! * **flops** — Monte-Carlo: a sampled flop set stands in for all C(52,3),
-//!   scaled by `|F| · C(48,3)/C(52,3)`;
-//! * **turn / river** — Monte-Carlo (`board_samples > 0`): `k` cards drawn per
-//!   reveal and averaged, OR exact enumeration (`board_samples == 0`) with the
-//!   per-pair divisor (45 turns, 44 rivers).
+//! * **ranges** — exact: all 1326×1326 hand pairs, with card removal;
+//! * **flops** — Monte-Carlo: a sampled flop set, scaled by
+//!   `|F| · C(48,3)/C(52,3)`;
+//! * **turn / river** — Monte-Carlo (`board_samples = k > 0` cards per reveal),
+//!   or exact (`0`) with the per-pair divisor (45 turns, 44 rivers).
 //!
-//! **On cost — the reason `board_samples` exists.** Exact turn/river
-//! enumeration recurses into the *whole betting subtree* at each of ~48×44
-//! cards.  On a tiny validation game that finishes; on the real 200 bb cap-3
-//! blueprint it multiplies an already-billion-node tree by ~2000× and does
-//! not finish in any practical time (an early exact run was killed after
-//! 45 min with no single flop complete).  Sampling the runouts collapses the
-//! 48×44 factor to `k²`, turning it into a minutes-to-hours job.  The
-//! blueprint side stays unbiased; the BR's max over sampled continuations is
-//! mildly upward-biased (shrinks with `k`), and with a fixed seed the bias is
-//! reproducible so before/after abstraction A/Bs compare cleanly.
+//! Exact turn/river enumeration multiplies the betting tree by ~2000 and does not
+//! finish on the real 200 bb blueprint; sampling cuts that factor to `k²`.  The
+//! best response's max over sampled cards is mildly biased upward, shrinking with
+//! `k`; with a fixed seed the bias is the same in every run, so A/Bs compare
+//! cleanly.
 //!
-//! `exploitability = (br₀ + br₁) / 2` (NashConv/2, the same convention as
-//! `solver::best_response`), in bb/hand.  The number is an *abstract-game*
-//! quality metric: it answers "has training converged?" and "did a finer
-//! abstraction help?" — not "how exploitable is the bot in full NLHE?"
-//! (real-game exploitability also pays for translation and abstraction gaps).
+//! `exploitability = (br₀ + br₁) / 2` in bb/hand.  It is an *abstract-game*
+//! metric: it answers "has training converged?" and "did a finer abstraction
+//! help?", not "how exploitable is the bot in full NLHE?".
 //!
-//! Cost model: dominated by river betting nodes × 1326-wide arithmetic.  Work
-//! parallelizes over flops (each flop subtree is independent; results are
-//! reduced in fixed order, so the value is deterministic for a fixed flop set
-//! and seed), with a per-flop progress line to stderr.
+//! Work parallelizes over flops and is reduced in fixed order, so the value is
+//! deterministic for a fixed flop set and seed.
 
 mod walk;
 #[cfg(test)]
@@ -95,16 +82,12 @@ pub fn blueprint_exploitability(
 }
 
 /// Value (bb/hand) of the best response for seat `br` when the other seat
-/// plays `policy` (uniform at info sets the blueprint never stored — matching
-/// how the playing agent treats them).
+/// plays `policy` (uniform at info sets the blueprint never stored, as the
+/// playing agent treats them).
 ///
-/// `board_samples`: turn/river cards drawn per reveal.  `0` enumerates every
-/// card — exact, but only tractable on tiny games (the deep 200 bb cap-3 tree
-/// × 48 × 44 does not finish).  `k > 0` samples `k` per reveal; the blueprint
-/// side stays unbiased, the BR's max over sampled continuations is mildly
-/// upward-biased and shrinks with `k`.  With a fixed `seed` the result is
-/// reproducible, so old-vs-new blueprint A/Bs share the sampling bias and
-/// compare cleanly.
+/// `board_samples`: turn/river cards drawn per reveal, `0` for every card (only
+/// tractable on tiny games; see the module docs for the bias of sampling).  A
+/// fixed `seed` makes the result reproducible.
 pub fn best_response_value(
     game: &BlueprintHoldem,
     policy: &CompactPolicy,

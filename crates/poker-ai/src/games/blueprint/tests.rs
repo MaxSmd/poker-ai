@@ -227,10 +227,9 @@ fn uniform_raise_caps_match_the_scalar_cap() {
     assert!(b.is_terminal(&sb));
 }
 
-/// The property the fix exists for: from any node, however many raises have
-/// already gone in, the acting player can still put the rest of the stack
-/// in.  Nothing an opponent does can leave the abstraction without an
-/// aggressive action to translate their bet onto.
+/// From any node, however many raises have already gone in, the acting player
+/// can still put the rest of the stack in.  Nothing an opponent does can leave
+/// the abstraction without an aggressive action to translate their bet onto.
 #[test]
 fn aggression_always_has_a_landing_spot_at_the_cap() {
     let game = BlueprintHoldem::new(400, 2, 1, 0).with_raise_cap(3);

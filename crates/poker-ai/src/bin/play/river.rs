@@ -1,17 +1,14 @@
 //! `play river` — what our river re-solve gives away, measured exactly.
 //!
 //! ```text
-//! play river --log=HANDS.jsonl [--rivers=N] [bot flags]
+//! play river --log=HANDS.jsonl [--rivers=N] [--out=PATH] [bot flags]
 //! ```
 //!
-//! Takes logged hands where we are the small blind and the river is reached
-//! with chips behind, replays our own earlier moves, and lets the big blind
-//! best-respond to our river solve ([`Bot::river_check`]) — the live one, the
-//! trusting one it replaced, and the live one without its gadget
-//! ([`RIVER_ARMS`]).  No hands are played, so there is no luck to average out:
-//! a few dozen rivers compare settings that would need hundreds of thousands
-//! of hands against Slumbot.  It measures the river only, and not against
-//! Slumbot's own strategy.
+//! Takes logged hands where we are the small blind and the river is reached with
+//! chips behind, replays our own earlier moves, and lets the big blind
+//! best-respond to our river solve ([`Bot::river_check`]) — the live one,
+//! `--river-trusting`, and the live one without its gadget ([`RIVER_ARMS`]).  No
+//! hands are played, so there is no luck: a few dozen rivers are enough.
 //!
 //! The same `--rivers` always gives the same rivers; `--out` writes them one by
 //! one.

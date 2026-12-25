@@ -1,40 +1,23 @@
 //! Public-tree node kinds and per-node regret storage.
 //!
 //! The tree is a flat arena: [`NodeKind`] values indexed by `usize`, with
-//! decision nodes pointing at a [`NodeStore`] row block.  Terminal *valuation*
-//! (showdown, fold, gadget carry) lives here too, since it is a property of the
-//! node kind rather than of the traversal.
+//! decision nodes pointing at a [`NodeStore`] row block.  Terminal valuation
+//! (showdown, fold, gadget carry) lives here too.
 //!
 //! ## Layout: action-major, `f32`
 //!
-//! Every hot loop in [`solve`](super::solve) has the shape
-//! `v[h] += sigma[a][h] · child[a][h]` — an axpy over the 1326-long hand
-//! dimension with the action held fixed.  The stores are therefore
-//! **action-major** (`[action][hand]`, index `ai * NUM_COMBOS + h`) so that
-//! dimension is contiguous and the loops auto-vectorize; a hand-major layout
-//! strides those reads by `num_actions` and defeats it entirely.
+//! The hot loops in [`solve`](super::solve) are `v[h] += sigma[a][h] · child[a][h]`
+//! over 1326 hands with the action fixed, so the stores are **action-major**
+//! (index `ai * NUM_COMBOS + h`): the hand dimension is contiguous and the loops
+//! auto-vectorize.
 //!
-//! The accumulators are `f32`.  They are the resident data (two arrays of
-//! `1326 × num_actions` per decision node) and `update` sweeps both in full
-//! every iteration, so this path is bandwidth-bound and halving the traffic is
-//! the win — unlike the *blueprint* store, where the same idea needed the care
-//! documented in [`lean_table`](crate::solver::lean_table).  Precision is not
-//! at risk here for a structural reason: a resolve runs ~10³ iterations, so
-//! with linear averaging the smallest meaningful increment is ~`2/t` of the
-//! running sum — five orders of magnitude above `f32` epsilon.  The traversal
-//! itself stays `f64`; only the stored accumulators narrow.
+//! The accumulators are `f32` because `update` sweeps them in full every
+//! iteration and is bound by memory bandwidth.  Precision is not at risk: over
+//! the ~10³ iterations of a resolve the smallest meaningful increment is ~`2/t`
+//! of the sum, far above `f32` epsilon.
 //!
-//! ## Rejected: skipping dead hands by index
-//!
-//! A natural companion is to iterate only the combos that can carry reach (a
-//! complete board blocks 245 of the 1326, before any range narrowing) via a
-//! precomputed index list.  **Measured: it is slower.**  On the river arm of
-//! `bench_resolve_cost` the gathered form ran 12.2 ms/iter against 11.6 for the
-//! dense one — the indexed loads defeat the vectorization the layout above
-//! exists to enable, and 18 % fewer elements does not pay for it.  Skipping is
-//! only worth revisiting as a *dense compaction* (renumbering the hand
-//! dimension so the live combos stay contiguous), which means teaching
-//! `PreparedShowdown`/`PreparedRunout` the compacted space too.
+//! Iterating only the live hands through an index list is *slower* — indexed
+//! loads defeat the vectorization (`docs/measurements.md`).
 
 use crate::abstraction::features::{combo_cards, PreparedRunout, PreparedShowdown};
 use crate::resolving::belief_state::NUM_COMBOS;
@@ -75,12 +58,10 @@ pub(super) enum NodeKind {
     /// action `a`.  `store` indexes the regret/strategy arrays; `board`/`history`
     /// reproduce the explicit info key when emitting the strategy.
     ///
-    /// `marker` namespaces the emitted key: `MARKER_NONE` for a betting node;
-    /// `MARKER_CONTINUATION` for the opponent's depth-limit **continuation
-    /// choice** (`player` is the fixed chooser, `children[i]` a
-    /// `RunoutShowdown` at the `i`-th continuation's inflated pot, matching the
-    /// explicit oracle's continuation info set); `MARKER_GADGET` for the
-    /// re-solving gadget's per-hand Follow/Terminate choice (never emitted).
+    /// `marker` namespaces that key: `MARKER_NONE` for betting,
+    /// `MARKER_CONTINUATION` for the opponent's **continuation choice** at a depth
+    /// cut (`children[i]` a `RunoutShowdown` at the `i`-th inflated pot),
+    /// `MARKER_GADGET` for the gadget's Follow/Terminate choice (never emitted).
     Decision {
         player: usize,
         store: usize,
@@ -149,37 +130,15 @@ impl NodeStore {
         }
     }
 
-    /// [`matched_into`](Self::matched_into) with `floor_negative` lifted into a
-    /// const parameter.
+    /// [`matched_into`](Self::matched_into) with `floor_negative` as a const
+    /// parameter, so the `max(·, 0)` test folds away at compile time.
     ///
-    /// Two things here are worth more than they look, because this runs at every
-    /// decision node of every iteration over `num_actions × 1326` elements:
+    /// `total` is overwritten with its reciprocal, or `0.0` where the mass was
+    /// zero.  That sentinel is exact: a sum of at most `MAX_ACTIONS` finite `f32`s
+    /// is too small for its reciprocal to underflow to zero.
     ///
-    /// * **The `max(·, 0)` test was inside both inner loops** even though it is
-    ///   fixed for the whole call — the same predicate re-evaluated a few
-    ///   thousand times per node. As a const parameter it folds away at compile
-    ///   time and the `false` instantiation (the average pass, whose source
-    ///   array is already non-negative) becomes a plain widening copy.
-    /// * **The per-hand normalizer was a divide in the inner loop**, so a node
-    ///   with `a` actions issued `a × 1326` divisions of the *same* `1326`
-    ///   denominators. Reciprocating once up front turns all but 1326 of them
-    ///   into multiplies; a division is both far slower than a multiply and far
-    ///   worse at pipelining.
-    ///
-    /// The reciprocal pass overwrites `total` in place, storing `0.0` where the
-    /// mass was zero. That sentinel is exact rather than approximate: `1.0 / t`
-    /// for a positive `t` can only reach zero by underflow, and `t` here is a
-    /// sum of at most `MAX_ACTIONS` finite `f32`s, so a stored `0.0` always
-    /// means "no mass" and never "a real, tiny reciprocal".
-    ///
-    /// **Both of those are free, and neither is faster.** Measured on the
-    /// one-thread arm of `bench_resolve_cost`, before and after: river 10.0 →
-    /// 10.4 ms/iter, turn 35.4 → 34.2 — noise in both directions. This kernel
-    /// streams `num_actions × 1326` element arrays and is bound by memory
-    /// bandwidth, not by the ALU, so removing arithmetic removes work that was
-    /// already hiding under a load. The change is kept because it is also the
-    /// clearer code, not because it bought anything. **Anything aimed at this
-    /// function's speed should reduce bytes moved, not operations issued.**
+    /// This kernel is bound by memory bandwidth, not by the ALU: **to speed it
+    /// up, move fewer bytes, not fewer operations.**
     fn matched_kernel<const FLOOR: bool>(&self, src: &[f32], out: &mut [f64], total: &mut [f64]) {
         let a = self.num_actions;
         debug_assert_eq!(out.len(), a * NUM_COMBOS);
@@ -206,16 +165,13 @@ impl NodeStore {
         }
     }
 
-    /// CFR⁺ / RM⁺ update for this node's player: add the instantaneous
-    /// counterfactual regret `child_v[a] − v` and **floor the accumulated regret
-    /// at 0**, then accumulate the linearly-weighted (`weight = t`) reach-weighted
-    /// strategy.  This mirrors [`PredictiveSolver`](crate::validation::solver::predictive),
-    /// which the resolver defaults to: RM⁺'s non-negativity keeps low-reach
-    /// information sets responsive (DCFR's signed, discounted regret froze them at
-    /// uniform once the opponent's strategy went pure — exploitable off-path).
+    /// CFR⁺ / RM⁺ update for this node's player: add the instantaneous regret
+    /// `child_v[a] − v`, **floor the accumulated regret at 0**, and accumulate the
+    /// strategy weighted by `t` and reach.  The floor keeps low-reach info sets
+    /// responsive; DCFR's signed regret froze them at uniform once the opponent's
+    /// strategy went pure, which is exploitable off-path.
     ///
-    /// `sigma` and `child_v` are action-major like the stores, so both arrays are
-    /// swept in unit stride.
+    /// `sigma` and `child_v` are action-major like the stores.
     pub(super) fn update(
         &mut self,
         sigma: &[f64],
@@ -228,16 +184,10 @@ impl NodeStore {
         debug_assert_eq!(sigma.len(), a * NUM_COMBOS);
         debug_assert_eq!(child_v.len(), a * NUM_COMBOS);
 
-        // `weight × reach_p[h]` does not depend on the action, but the loop
-        // below re-derived it once per (hand, action).  Hoisting it costs one
-        // pass and saves `(a − 1) × 1326` multiplies per node.  The buffer is a
-        // stack array rather than a `Scratch` loan because `update` runs after
-        // every child has returned, so exactly one of these frames is live at a
-        // time regardless of tree depth.
-        //
-        // Like the hoists in `matched_kernel`, this measured as no change: the
-        // loop is memory-bound, so the multiplies were already free.  See that
-        // function's doc comment for the numbers.
+        // `weight × reach_p[h]` does not depend on the action, so it is computed
+        // once per hand.  The buffer is a stack array rather than a `Scratch`
+        // loan because `update` runs after every child has returned, so exactly
+        // one of these frames is live at a time regardless of tree depth.
         let weight = t as f64; // linear averaging
         let mut wr = [0.0f64; NUM_COMBOS];
         for (w, &r) in wr.iter_mut().zip(reach_p.iter()) {
@@ -251,12 +201,10 @@ impl NodeStore {
             let cv = &child_v[span.clone()];
             let sg = &sigma[span];
             for h in 0..NUM_COMBOS {
-                // The accumulator is `f32` either way, so the old
-                // `f32 → f64 → max → f32` round-trip bought no precision: it
-                // rounded once at the store instead of once at the increment,
-                // and the increment is the smaller quantity.  Narrowing the
-                // instantaneous regret first keeps the accumulate-and-floor in
-                // `f32`, which is twice as many lanes per vector register.
+                // Narrow the instantaneous regret first and accumulate-and-floor
+                // in `f32`: the accumulator is `f32` either way, so a round trip
+                // through `f64` buys no precision, and `f32` is twice as many
+                // lanes per vector register.
                 regret[h] = (regret[h] + (cv[h] - v[h]) as f32).max(0.0);
                 strat[h] += (wr[h] * sg[h]) as f32;
             }

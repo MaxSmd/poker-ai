@@ -201,7 +201,6 @@ impl GameState {
         gs.pot = sb_amount + bb_amount;
 
         // First to act preflop: UTG (player after BB), or in heads-up: the button (SB).
-        // All players (including BB) need a voluntary action, so players_to_act = n.
         let first_to_act = if n == 2 {
             // Heads-up: button is the SB and acts first preflop.
             button as usize
@@ -210,15 +209,10 @@ impl GameState {
         };
         gs.to_act = first_to_act as u8;
 
-        // Every player gets one voluntary action; BB also has the option to raise
-        // even if no one else has raised.  Count how many active players need to act:
-        // if BB is already all-in (e.g., short stack), they don't need an action.
         let active = gs.count_active();
-        // `players_to_act` is set to the number of active (non-folded, non-all-in)
-        // players.  The BB's "option" — the right to raise even after everyone limps —
-        // is naturally included here: the BB appears in count_active() as long as
-        // they have chips remaining, so they will always get a turn to act
-        // (their preflop posting does NOT consume their action slot).
+        // Every player with chips behind gets one voluntary action.  The blinds
+        // do not consume theirs, so the BB keeps its option to raise after
+        // everyone limps; a player all-in from posting a blind has none.
         gs.players_to_act = active;
 
         gs

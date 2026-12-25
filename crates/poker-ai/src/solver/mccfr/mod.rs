@@ -2,23 +2,12 @@
 //!
 //! Full-traversal CFR ([`crate::validation::solver::full_cfr`]) is the
 //! correctness oracle but visits the entire tree every iteration — intractable
-//! for NLHE, where a single iteration cannot enumerate all opponent hands.
-//! External sampling is the tractable scheme (Lanctot et al., 2009): on each
-//! traversal one player is the *traverser* whose every action is explored to
-//! update regret, while **chance and the opponents are sampled** from their
-//! current distributions.
+//! for NLHE.  External sampling (Lanctot et al., 2009) explores every action of
+//! one player, the *traverser*, while **chance and the opponents are sampled**.
 //!
-//! ## Why this module exists separately from the full-traversal solver
-//!
-//! Sampling introduces variance — the named convergence enemy in multiplayer.
-//! This is the regime where Discounted CFR's noise-suppression actually pays
-//! off (it did *not* in the variance-free full-traversal setting), and it is
-//! the substrate the VR-MCCFR baseline (control variate) layers onto.
-//! Keeping it apart from the validated full-traversal solver makes the variance
-//! behavior easy to compare against the exact reference.
-//!
-//! The current strategy and average strategy are stored exactly as in the
-//! oracle (a `HashMap<info_key, node>`); only the *update rule* differs.
+//! Sampling adds variance, which is where DCFR's noise suppression pays off and
+//! what the VR-MCCFR baseline reduces.  Strategies are stored as in the oracle
+//! (a `HashMap<info_key, node>`); only the update rule differs.
 
 use std::collections::HashMap;
 use std::io;
@@ -61,9 +50,9 @@ struct Node {
 impl Node {
     /// `optimistic` / `pruning` allocate their feature accumulators only when
     /// the corresponding feature is on, so a run pays for them only if it
-    /// uses them.  RBP in particular is inert
-    /// under the production discount schedule (see [`Self::with_pruning`]), and
-    /// an inert feature should cost nothing.
+    /// uses them.  RBP in particular is inert under the production discount
+    /// schedule (see [`Mccfr::with_pruning`]), and an inert feature should
+    /// cost nothing.
     fn new(num_actions: usize, optimistic: bool, pruning: bool) -> Self {
         Self {
             regret_sum: vec![0.0; num_actions],
@@ -185,12 +174,7 @@ impl<G: Game> Mccfr<G> {
     ///
     /// **Check
     /// [`Variant::accumulates_negative_regret`](crate::solver::variant::Variant::accumulates_negative_regret)
-    /// first.**  Under DCFR with `β = 0` — the production schedule — negative
-    /// regret is halved every iteration and never reaches θ, so pruning is
-    /// measurably inert.  This is not rejected here (the solver stays correct,
-    /// and the streak accumulators are the only cost, allocated only when
-    /// pruning is on), but a caller enabling it in that regime is buying
-    /// nothing.
+    /// first**: under DCFR with `β = 0` pruning never fires.
     pub fn with_pruning(mut self, config: PruningConfig, total_iters: u64) -> Self {
         let start = (config.start_fraction * total_iters as f64) as u64;
         self.pruning = Some((config, start));
@@ -199,19 +183,13 @@ impl<G: Game> Mccfr<G> {
 
     /// Write a **resumable checkpoint** of the full solver state to `path`.
     ///
-    /// Long training runs (especially the cloud burst on possibly-preempted
-    /// spot instances) cannot afford to lose progress to an interruption, so the
-    /// loop checkpoints periodically.  Everything needed to continue *as if
-    /// uninterrupted* is saved — every info set's regrets, average-strategy sums,
-    /// baseline, optimistic and pruning accumulators, the chance baselines, the
-    /// RNG state, the iteration counter, and the solver configuration — so a
-    /// resumed run is **bit-identical** to one that never stopped.  Only the
-    /// `game` is omitted (it is not data; the caller re-supplies it on load).
+    /// Saves everything needed to continue *as if uninterrupted*, so a resumed
+    /// run is **bit-identical** to one that never stopped.  Only the `game` is
+    /// omitted; the caller re-supplies it on load.
     ///
-    /// The write is **atomic**: bytes go to a temporary file that is then renamed
-    /// over `path`, so an interruption mid-write cannot corrupt an existing
-    /// checkpoint.  The fields are serialized **by reference**, so saving does not
-    /// transiently double the (memory-bound) regret table.
+    /// The write is **atomic** (temporary file, then rename), so an interruption
+    /// cannot corrupt an existing checkpoint, and fields are serialized **by
+    /// reference**, so saving does not double the regret table in memory.
     pub fn save_checkpoint(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let view = CheckpointRef {
             variant: &self.variant,

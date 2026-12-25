@@ -1,52 +1,20 @@
 # Building a High-Performance Poker Core Engine in Rust
 
-## Design Decisions, Tradeoffs, and Performance
-
-> **~20 minute read** · Intermediate to Advanced
-
----
-
-## Table of Contents
+How `poker-core` works, why it is built this way, and how fast it is. For readers who
+know Rust and the rules of poker; no knowledge of poker solvers is needed.
 
 1. [Why Poker AI Is Hard](#1-why-poker-ai-is-hard)
 2. [The Role of the Core Engine](#2-the-role-of-the-core-engine)
-3. [Card Encoding: Small Numbers, Big Wins](#3-card-encoding-small-numbers-big-wins)
+3. [Card Encoding](#3-card-encoding-small-numbers-big-wins)
 4. [Hand Strength Evaluation](#4-hand-strength-evaluation)
-   - [The `make_hand` Encoding](#the-make_hand-encoding)
-   - [evaluate_5: One Pass, No Sort, No Heap](#evaluate_5-one-pass-no-sort-no-heap)
-   - [Straight Detection and the Wheel, via a Pattern Table](#straight-detection-and-the-wheel-via-a-pattern-table)
-   - [Extending to 6 and 7 Cards](#extending-to-6-and-7-cards)
-   - [The LUT Evaluator: The Hot-Path Fast Path](#the-lut-evaluator-the-hot-path-fast-path)
-5. [GameState: Packing Six Players into Tight Memory](#5-gamestate-packing-six-players-into-tight-memory)
-   - [Bitmasks for Player Status](#bitmasks-for-player-status)
-   - [Pre-Dealt Board Cards (Public Chance Sampling)](#pre-dealt-board-cards-public-chance-sampling)
-   - [Posting Blinds at Construction](#posting-blinds-at-construction)
-6. [apply_action and undo_action: Zero Allocation in the Hot Path](#6-apply_action-and-undo_action-zero-allocation-in-the-hot-path)
-   - [Delta Undo: Recording Only What Changed](#delta-undo-recording-only-what-changed)
-   - [Debug-Only Invariants](#debug-only-invariants)
-   - [Raise Semantics: Total Level, Not Increment](#raise-semantics-total-level-not-increment)
-   - [AllIn vs Call: A Canonical Distinction](#allin-vs-call-a-canonical-distinction)
-   - [Side-Pot Handling at Showdown](#side-pot-handling-at-showdown)
-7. [The Undo Stack: Pre-Allocated Tree Traversal](#7-the-undo-stack-pre-allocated-tree-traversal)
-8. [Action Abstraction: Taming the Infinite Action Space](#8-action-abstraction-taming-the-infinite-action-space)
-   - [Why Abstraction Is Necessary](#why-abstraction-is-necessary)
-   - [Pot-Fraction Sizing by Street — in Integer Arithmetic](#pot-fraction-sizing-by-street--in-integer-arithmetic)
-   - [abstract_raise_amounts: Stack-Allocated Return](#abstract_raise_amounts-stack-allocated-return)
-   - [Snapping Raw Bets to the Nearest Abstract Size](#snapping-raw-bets-to-the-nearest-abstract-size)
-9. [legal_actions: Combining Rules and Abstraction](#9-legal_actions-combining-rules-and-abstraction)
-10. [Performance: Benchmarking Kuhn Poker Tree Traversal](#10-performance-benchmarking-kuhn-poker-tree-traversal)
-    - [Why Kuhn Poker?](#why-kuhn-poker)
-    - [Recursive vs Explicit-Stack Traversal](#recursive-vs-explicit-stack-traversal)
-    - [Benchmark Results and Interpretation](#benchmark-results-and-interpretation)
-11. [Key Design Tradeoffs](#11-key-design-tradeoffs)
-    - [Two-Tier Evaluation: Algorithmic Reference + Compact LUT](#two-tier-evaluation-algorithmic-reference--compact-lut)
-    - [Pre-Dealt vs Lazily-Dealt Board](#pre-dealt-vs-lazily-dealt-board)
-    - [Delta Undo vs Full-Snapshot Undo](#delta-undo-vs-full-snapshot-undo)
-    - [Integer vs Floating-Point Bet Sizing](#integer-vs-floating-point-bet-sizing)
-    - [Bitmask State vs Enum Arrays](#bitmask-state-vs-enum-arrays)
-    - [Abstract Action Space vs Full NLHE Tree](#abstract-action-space-vs-full-nlhe-tree)
-12. [Lessons for Other Performance-Critical Projects](#12-lessons-for-other-performance-critical-projects)
-13. [What Comes Next](#13-what-comes-next)
+5. [GameState](#5-gamestate-packing-six-players-into-tight-memory)
+6. [Applying and Undoing Actions](#6-apply_action-and-undo_action-zero-allocation-in-the-hot-path)
+7. [The Undo Stack](#7-the-undo-stack-pre-allocated-tree-traversal)
+8. [Action Abstraction](#8-action-abstraction-taming-the-infinite-action-space)
+9. [Legal Actions](#9-legal_actions-combining-rules-and-abstraction)
+10. [Performance](#10-performance)
+11. [Tradeoffs at a Glance](#11-tradeoffs-at-a-glance)
+12. [Lessons for Other Projects](#12-lessons-for-other-performance-critical-projects)
 
 ---
 
@@ -56,7 +24,7 @@ Chess and Go have well-defined search spaces: both players see the full board at
 
 The breakthrough came when Carnegie Mellon's Libratus defeated world-class human professionals in 2017, followed by Pluribus achieving superhuman 6-player performance in 2019. Unlike prior systems that relied on hand-crafted heuristics, these bots used **Counterfactual Regret Minimization (CFR)** — an iterative self-play algorithm that converges to a Nash equilibrium strategy with no domain knowledge beyond the game rules.
 
-The catch: running CFR at scale requires traversing an enormous game tree billions of times. The full 6-player NLHE tree has on the order of 10¹⁶⁰ nodes when you account for all possible card combinations and action sequences. Even Pluribus — which ran on a 64-core server for eight days — needed aggressive abstraction to make this tractable.
+The catch: running CFR at scale requires traversing an enormous game tree billions of times. Even with two players, no-limit hold'em at 200 big blinds has more than 10¹⁶⁰ distinct decision points. Even Pluribus — which ran on a 64-core server for eight days — needed aggressive abstraction to make this tractable.
 
 This means the **game engine** sits at the very bottom of the performance-critical path. Every nanosecond saved in `apply_action` translates directly into more CFR iterations, and more iterations translate into a stronger strategy. A poorly engineered engine is a permanent bottleneck; a well-engineered one is invisible infrastructure that the solver just takes for granted.
 
@@ -72,6 +40,7 @@ This article is a deep dive into `poker-core`: a purpose-built Rust crate that a
 |----------------|---------|
 | `GameState::new(...)` | Construct a new hand, post blinds |
 | `apply_action(action)` | Advance state, push undo record |
+| `apply_real_action(action)` | The same, for a real opponent's bet that is not one of the abstract sizes |
 | `undo_action()` | Restore previous state |
 | `is_terminal()` | Check if the hand is over |
 | `terminal_payoffs()` | Return chip deltas at showdown |
@@ -81,7 +50,7 @@ This article is a deep dive into `poker-core`: a purpose-built Rust crate that a
 
 Everything else — the CFR solver, information abstraction, belief tracking — lives in `poker-ai` and calls into these primitives. The contract is simple: **the engine never allocates on the heap in the hot path**, and every operation is O(1) or O(small constant).
 
-There are two evaluators on purpose: an **algorithmic** one that needs no precomputed tables and serves as the correctness oracle, and a **lookup-table (LUT)** one that is faster and is what `GameState` actually calls at showdown. Section 4 covers both.
+There are two evaluators on purpose: an **algorithmic** one that needs no precomputed tables and serves as the correctness oracle, and a **lookup-table (LUT)** one, which `GameState` calls at showdown. Section 4 covers both.
 
 ---
 
@@ -187,8 +156,6 @@ pub fn evaluate_5(cards: &[u8; 5]) -> u32 {
 
 All intermediate data structures — `freq` (13 bytes), `rank_bits` (2 bytes), and a handful of scalars — are fixed-size and live in registers or one cache line. The function has **zero heap allocations**. Quads / trips / pairs are found by scanning `freq` from rank 12 down to 0, which naturally yields tiebreakers in descending significance.
 
-The previous implementation sorted the five ranks. Sorting was removed: the frequency table gives the same information in a single linear pass and avoids the branch-heavy comparison network entirely.
-
 ### Straight Detection and the Wheel, via a Pattern Table
 
 The **wheel** (A-2-3-4-5) is the classic edge case in poker evaluation: the Ace plays low, giving a five-high straight that a naive "top minus bottom equals four" test misses. Rather than special-case it, the evaluator tests the rank bitmask against a precomputed table of all ten 5-card straight patterns, **with the wheel as an explicit entry**:
@@ -215,23 +182,31 @@ The wheel's mask sets the Ace bit (position 12) and the 2–5 bits (positions 0�
 
 ### Extending to 6 and 7 Cards
 
-Texas Hold'em players choose the best 5 cards from 7 (2 hole + 5 board). The earlier version enumerated all C(7,5) = 21 five-card subsets and evaluated each. That has been replaced: `evaluate_6` and `evaluate_7` build the rank-frequency table, a **per-suit rank bitmask**, and a per-suit count in **one pass**, then classify directly:
+Texas Hold'em players choose the best 5 cards from 7 (2 hole + 5 board). Evaluating all C(7,5) = 21 five-card subsets would work but repeat most of the effort. Instead, `evaluate_6` and `evaluate_7` build the rank-frequency table, a **per-suit rank bitmask**, and a per-suit count in **one pass**, then classify directly:
 
 - **Flush / straight-flush**: any suit with ≥ 5 cards has its rank bitmask checked against `find_best_straight` (catching straight flushes, including the wheel) and against the flush ranking otherwise.
 - **Non-flush hands**: delegated to a single shared routine, `best_non_flush_rank(freq, rank_bits)`, used by *both* the algorithmic and LUT evaluators so the quads/full-house/trips/two-pair/pair/high-card logic lives in exactly one place.
 
-This single-pass approach is dramatically faster than 21 subset evaluations and, crucially, shares its non-flush classifier with the LUT path — eliminating a whole class of "the two evaluators disagree" bugs.
+Sharing the non-flush classifier rules out a whole class of "the two evaluators disagree" bugs.
 
-### The LUT Evaluator: The Hot-Path Fast Path
+### The LUT Evaluator
 
-`poker-core` ships a second evaluator in [`lut_eval.rs`](../crates/poker-core/src/lut_eval.rs) — and it is the one `GameState` actually calls at showdown. It is a compact, Cactus-Kev-style lookup evaluator built from two tables generated at **compile time** by [`build.rs`](../crates/poker-core/build.rs) and embedded in the binary:
+[`lut_eval.rs`](../crates/poker-core/src/lut_eval.rs) is a second evaluator, and the one `GameState` calls at showdown. It uses two tables generated at **compile time** by [`build.rs`](../crates/poker-core/build.rs) and embedded in the binary:
 
-- **`FLUSH_LUT: [u32; 8192]`** — indexed by a 13-bit rank bitmask. Entries whose popcount is 5 hold the rank of the corresponding flush / straight flush; flush classification becomes a single array lookup.
-- **`NOFLUSH_LUT: [(u32, u32); 16384]`** — an open-addressed hash table keyed by the **product of the five rank primes** (`2, 3, 5, 7, …, 41`). Non-flush classification is a prime-product multiply plus 1–2 probes.
+- **`FLUSH_LUT: [u32; 8192]`** (32 KB), indexed by the 13-bit rank bitmask of the suited cards. Classifying a flush is one array read.
+- **`NOFLUSH_LUT: [(u32, u32); 16384]`** (128 KB), a hash table keyed by the **product of five rank primes** (`2, 3, 5, 7, …, 41`), in the style of Cactus Kev. Classifying a five-card hand without a flush is five multiplications and usually one or two probes.
 
-These tables are tiny — on the order of tens of kilobytes, not the hundred-plus megabytes of a full 7-card lookup evaluator — so they comfortably coexist in cache with the CFR regret tables rather than evicting them. Compile-time assertions verify the table sizes match the constants in `lut_eval.rs`, and an `#[ignore]`d test cross-checks `evaluate_5_lut` against `evaluate_5` on **all C(52,5) = 2,598,960** hands. `evaluate_7_lut` reduces 6+ suited cards to their top five ranks and checks straight-flushes on the full suited mask (so wheel straight-flushes with six or seven suited cards are handled correctly).
+`evaluate_5_lut` uses both tables. `evaluate_6_lut` and `evaluate_7_lut` use only `FLUSH_LUT`: for hands without a flush they call the same `best_non_flush_rank` as the algorithmic version. That shows in the timings (Apple M1, one fixed hand each):
 
-The two evaluators give bit-identical results; the algorithmic one is the oracle, the LUT one is the speed.
+| Cards | Algorithmic | LUT |
+|---|---|---|
+| 5 | 16.0 ns | **4.1 ns** |
+| 6 | 25.7 ns | 27.7 ns |
+| 7 | 27.6 ns | 30.5 ns |
+
+So the tables make five-card evaluation four times faster and do nothing for the seven-card hands of a real showdown. A prime-product table for seven cards would need far more entries and would compete with the solver for cache.
+
+Compile-time assertions check the table sizes. An `#[ignore]`d test compares `evaluate_5_lut` with `evaluate_5` on **all 2,598,960** five-card hands.
 
 ---
 
@@ -363,7 +338,7 @@ The measured record size is **64 bytes** (versus ~88 for the old full snapshot).
 In debug builds, `apply_action` enforces two invariants that compile out entirely in release:
 
 - **Chip conservation**: `Σ stacks + Σ total_committed` must be identical before and after every action — a `debug_assert_eq!` that has caught more than one off-by-one in the betting logic.
-- **Abstraction discipline**: a `Raise(total)` action must appear in `legal_actions(self)` — preventing raw, off-abstraction bet sizes from silently bypassing the blueprint.
+- **Abstraction discipline**: a `Raise(total)` action must appear in `legal_actions(self)` — preventing raw, off-abstraction bet sizes from silently bypassing the blueprint. A bet that really was made at another size goes through `apply_real_action`, which checks it against the rules instead: at least a minimum raise, at most the stack.
 
 These give the correctness benefits of aggressive assertions during development and testing without paying for them in the release traversal loop.
 
@@ -384,11 +359,11 @@ if state.stacks[p] > to_call {
 }
 ```
 
-Both commit the same chips, but the distinction matters to CFR and information abstraction: a **voluntary** all-in is a different signal than a call that happens to be for stack. Encoding both as `Call` would erase that, so committing actions are always `AllIn`, distinguishable with a single pattern match.
+Both would commit the same chips. Using one name for it means `AllIn` always marks the action that puts a player's last chips in, and `Call` always leaves some behind, so solver code can tell the two apart without looking at stacks.
 
 ### Side-Pot Handling at Showdown
 
-`terminal_payoffs` returns each player's chip delta relative to their starting stack, handling side pots when players are all-in for different amounts:
+`terminal_payoffs` returns each player's chip delta relative to their starting stack. With two players there is a shortcut: the winner gains the smaller of the two commitments. With more, players may be all-in for different amounts, which creates side pots:
 
 1. Sort the unique `total_committed` levels — these are the pot-tier boundaries.
 2. For each tier, every player who committed at least `level` contributes `(level - prev_level)` chips, **including folded players** (their chips stay in the pot but they cannot win).
@@ -450,7 +425,7 @@ Abstract bet sizes are expressed as fractions of the pot, by street, and stored 
 pub const FLOP_BET_FRACS:    &[(u32, u32)] = &[(33, 100), (67, 100), (1, 1)];
 pub const TURN_BET_FRACS:    &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1)];
 pub const RIVER_BET_FRACS:   &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1), (3, 2)]; // incl. 1.5× overbet
-pub const PREFLOP_BET_FRACS: &[(u32, u32)] = &[(1, 2), (1, 1), (2, 1)];
+pub const PREFLOP_BET_FRACS: &[(u32, u32)] = &[(2, 5), (1, 1), (2, 1)]; // opens to 2, 3.5, 6 bb
 ```
 
 The river gets an extra 1.5× overbet because **overbets are disproportionately important on the river**: with no cards to come, polarized ranges benefit from oversized bets that put opponents to hard decisions. Omit it and the agent never learns it, leaving value on the table.
@@ -484,9 +459,11 @@ pub fn abstract_raise_amounts(
 
 Two things changed from a naive design. First, the raise floor is **`min_raise`**, not the big blind — `min_raise` tracks the size of the last raise, which is the correct NLHE minimum after prior aggression. Second, the sizing base is `pot + current_bet`: a "1× pot bet" conventionally means betting the pot *after* the caller matches the current bet, so with `pot = 100` and `current_bet = 20`, a pot-sized raise targets `current_bet + (120) = 140`. The dedup guard collapses fractions that round to the same chip amount, and the maximum (river, 4 sizes) fits comfortably in the 6-slot array.
 
-### Snapping Raw Bets to the Nearest Abstract Size
+### Bets That Are Not on the Menu
 
-When a real game provides an off-abstraction bet (from a human or another bot), `abstract_bet_size(pot, current_bet, raw_bet, min_raise, street)` maps it to the nearest abstract level by absolute chip distance. This nearest-neighbor mapping is the standard way an abstracted solver copes with opponents who don't bet on the grid.
+An opponent can bet any amount, so a raw bet has to be translated to an abstract one. `abstract_bet_size` picks the nearest size. It is simple but exploitable: an opponent can bet just past a midpoint and have it read as something quite different.
+
+The live bot uses `pseudo_harmonic_weight` instead (Ganzfried & Sandholm 2013). It returns the probability of rounding down to the smaller neighbouring size, so the choice is random and there is no fixed boundary to aim for.
 
 ---
 
@@ -539,111 +516,33 @@ The 8-slot capacity covers the worst case (fold/check/call + up to 4 abstract ra
 
 ---
 
-## 10. Performance: Benchmarking Kuhn Poker Tree Traversal
+## 10. Performance
 
-### Why Kuhn Poker?
+Measured with `cargo bench -p poker-core` on an Apple M1, one thread:
 
-Before benchmarking on 6-max NLHE (an enormous tree), the benchmark ([`poker-ai/src/bin/benchmark.rs`](../crates/poker-ai/src/bin/benchmark.rs)) validates the engine on **Kuhn Poker**: 3 cards (J, Q, K), 2 players, one betting round, 6 deals. Kuhn serves two roles: a **correctness check** (the small tree's terminal count can be reasoned about by hand) and a **throughput measurement** (500,000 full traversals of all 6 deals).
+| Operation | Time |
+|---|---|
+| `apply_action` + `undo_action` | 15.6 ns |
+| `legal_actions` | 17.2 ns |
+| `evaluate_7_lut` | 30.5 ns |
+| Walking a complete heads-up tree | 49 ns per node, **20 million nodes/s** |
 
-The mapping onto the NLHE engine: 2 players, button = player 0 (the SB, who acts first heads-up), 3-chip stacks, small blind = 1, big blind = 2, no board cards (showdown evaluation isn't exercised during traversal). After the blinds are posted the button/SB has 2 chips behind and the BB has 1, which tightly bounds the raise sizes and keeps the per-deal tree small. Each Kuhn card is duplicated into both hole-card slots with different suits to satisfy the 2-card interface.
+The last row is the realistic one. It walks a small heads-up tree the way a solver does: list the actions, apply and undo each, and compute payoffs at every leaf, showdowns included. Times depend on the machine, and on what else it is doing: the same benchmark ran at half this speed while a compiler was running alongside.
 
-### Recursive vs Explicit-Stack Traversal
-
-The benchmark compares two traversal algorithms, both allocation-free in the hot path. A `fill_legal_actions` helper writes into a caller-supplied `[Action; 8]` array, and the explicit-stack variant keeps its frames in a fixed `[StackFrame; 64]` on the system stack:
-
-```rust
-fn traverse_recursive(state: &mut GameState) -> u64 {
-    if state.is_terminal() { return 1; }
-    let mut actions = [Action::Fold; MAX_ACTIONS];
-    let n = fill_legal_actions(state, &mut actions);
-    let mut count = 0;
-    for &action in &actions[..n] {
-        state.apply_action(action);
-        count += traverse_recursive(state);
-        state.undo_action();
-    }
-    count
-}
-```
-
-The explicit-stack version is semantically identical but manages its own frame array, trading register-friendliness for bounded stack depth.
-
-### Benchmark Results and Interpretation
-
-Measured on the development machine (Apple M1, single thread, release build) via `cargo run --release --bin benchmark`:
-
-```
-UndoRecord size (delta):  64 bytes  (old snapshot ~88 bytes; depth 256 → ~16 KB)
-Terminal nodes per full traversal (6 Kuhn deals): 108
-
-Recursive:        ~299,000 traversals/sec  (1.671 s / 500,000 iters)
-Explicit stack:   ~280,000 traversals/sec  (1.786 s / 500,000 iters)
-Winner: Recursive (1.07× faster than explicit stack)
-
-evaluate_5:  ~1.6e9 evals/sec   (constant-input microbench; heavily optimized)
-evaluate_6:  ~87M  evals/sec    (~11.5 ns/eval)
-evaluate_7:  ~86M  evals/sec    (~11.7 ns/eval)
-```
-
-The recursive version wins by a small margin. The compiler keeps loop counters and action indices in registers across recursive calls (the explicit stack must spill them to its frame array), and the tight `for` loop is more branch-predictor-friendly than the explicit `loop { … }`. For Kuhn's shallow tree, OS call-stack overhead is negligible; on a much deeper NLHE tree the explicit stack could close the gap by avoiding frame setup. The headline point holds either way: **neither method allocates**, so the choice is a microarchitecture detail, not an algorithmic one.
-
-Two notes on the numbers. First, the `evaluate_5` figure is a microbenchmark on a *fixed* hand and is largely constant-folded by LLVM — treat `evaluate_6/7` (~12 ns) as the representative cost. That ~12 ns is roughly an order of magnitude faster than the old 21-subset evaluator, and showdowns occur only at terminal leaves, never in the inner `apply_action` loop — so hand evaluation is comfortably off the critical path. Second, absolute traversal throughput is machine- and tree-specific; reproduce it on your own hardware rather than treating these as universal constants.
-
-At ~300K full six-deal traversals/sec with 108 terminals each, the engine sustains tens of millions of terminal-path visits per second on a single laptop core — fast enough that, as intended, the binding constraint on solver convergence is abstraction quality and CFR efficiency, not the game engine.
+A real training run visits fewer nodes per second and thread than this. There the cost of a node is mostly the memory it touches in a table of many gigabytes, not the game logic. That is where the bottleneck should be.
 
 ---
 
-## 11. Key Design Tradeoffs
+## 11. Tradeoffs at a Glance
 
-### Two-Tier Evaluation: Algorithmic Reference + Compact LUT
-
-**Decision**: Ship *both* an algorithmic single-pass evaluator and a compact lookup-table evaluator, and use the LUT one in `GameState`.
-
-| Approach | Speed (7-card) | Memory | Role |
-|----------|----------------|--------|------|
-| Algorithmic | ~12 ns/hand | ~0 KB | Correctness oracle; no tables needed |
-| LUT (`lut_eval`) | faster still | ~tens of KB (compile-time) | Hot-path evaluator `GameState` calls |
-
-This is a *both/and*, not an *either/or*. The algorithmic evaluator is the reference an `#[ignore]`d exhaustive test validates the LUT against on all 2.6M five-card hands; the LUT is the speed. Crucially the LUT here is **tens of kilobytes**, not the hundred-plus-megabyte tables of full 7-card lookup evaluators, so it does not evict the CFR regret tables from cache. Both share one non-flush classifier, so they cannot silently diverge.
-
-### Pre-Dealt vs Lazily-Dealt Board
-
-**Decision**: Pre-deal all 5 board cards at `GameState::new` rather than sampling them as streets advance.
-
-- **Pro**: Enables Public Chance Sampling naturally; clean separation between the CFR sampling layer and the engine.
-- **Con**: The engine can't "deal the turn now" on its own; the caller provides all cards upfront and constructs a fresh `GameState` to resample a runout.
-
-For CFR with public chance sampling this is unambiguously correct.
-
-### Delta Undo vs Full-Snapshot Undo
-
-**Decision**: Record a **delta** (the acting player's old chip fields + scalars, plus the full `street_bets` array only when a street closes), not a full snapshot of every array.
-
-- **Delta**: 64-byte record; common-case restore patches one player slot; needs the `street_changed` flag for the round-closing case.
-- **Full snapshot**: simpler restore (one memcpy), but ~88 bytes and three arrays copied on every action regardless of what changed.
-
-The delta is both smaller and, in the common case, cheaper to apply — at the cost of one branch in `undo_action`. (This reverses an earlier full-snapshot design.)
-
-### Integer vs Floating-Point Bet Sizing
-
-**Decision**: Express pot fractions as integer `(numerator, denominator)` pairs and compute bet sizes with integer round-half-up, never `f64`.
-
-- **Integer**: bit-for-bit reproducible across platforms and compilers — essential for a deterministic solver and its validation tests.
-- **Floating-point**: marginally more convenient to read, but introduces platform-dependent rounding that would make the abstract game tree itself non-reproducible.
-
-For a system whose correctness story depends on deterministic runs, integer math is the only defensible choice.
-
-### Bitmask State vs Enum Arrays
-
-**Decision**: Use `u8` bitmasks for `folded` and `allin` rather than `[PlayerStatus; 6]`.
-
-Bitmasks fit in a register, make `count_active()` a single popcount, and keep `UndoRecord` small. The cost is slightly less readable code and an 8-player ceiling — fine for 6-max.
-
-### Abstract Action Space vs Full NLHE Tree
-
-**Decision**: Limit bet sizes to 3–4 abstract pot fractions per street rather than arbitrary chip amounts.
-
-This is a fundamental poker-AI decision, not a micro-optimization. Abstraction makes the tree finite (so CFR converges) at the cost of **abstraction error** — strategies optimal in the abstract game may be suboptimal in the full game. The bet-size calibration (notably the river overbet) exists to minimize that error in the spots that matter most.
+| Decision | Gained | Paid |
+|---|---|---|
+| Two evaluators | a simple reference to test the table version against | two code paths to keep |
+| Board dealt at construction | sampling stays in the solver; the engine has no randomness | a new runout needs a new `GameState` |
+| Undo records only what changed | 64 bytes per action, one player restored in the common case | a flag and a branch for actions that close a street |
+| Integer bet sizes | the same tree on every platform | fractions written as pairs |
+| Bitmasks for folded and all-in | one-instruction checks and counts | at most 8 players |
+| Three or four bet sizes per street | a finite tree a solver can converge on | strategies are only as good as the menu |
 
 ---
 
@@ -653,7 +552,7 @@ The patterns in `poker-core` generalize beyond poker:
 
 **1. Pre-allocate everything reused in a hot loop.** `UndoStack::new()` is the only allocation-bearing constructor; all subsequent traversal is allocation-free. "Allocate once, reuse forever" applies to any system with a hot path.
 
-**2. Measure early; don't guess.** The benchmark is a first-class citizen, run before building the solver to confirm the traversal rate is adequate. If it had come back 100× slower, the engine architecture — not the solver — would have been the thing to rethink.
+**2. Measure; don't guess.** The lookup tables look like they should speed up every showdown. The benchmark shows they only help with five cards.
 
 **3. Keep two implementations when one is the oracle.** The algorithmic evaluator exists *so that* the fast LUT evaluator can be exhaustively validated against it. A slow, obviously-correct reference is worth its weight when the fast path is subtle.
 
@@ -665,37 +564,6 @@ The patterns in `poker-core` generalize beyond poker:
 
 ---
 
-## 13. What Is Built On Top
+## Where to Go Next
 
-`poker-core` is the foundation of a competitive heads-up NLHE agent; the strength comes from everything built on top of it in the `poker-ai` crate. All of the following is implemented — see [summary.md](summary.md) for what each one measured:
-
-**Information Abstraction**: compress the astronomical hand/board space into a tractable set of buckets using equity-distribution features clustered with K-Means++. Coarse abstraction is a permanent ceiling no amount of solver iterations can overcome.
-
-**Blueprint CFR Solver**: Discounted CFR (DCFR) with VR-MCCFR baselines, optimistic updates, and regret-based pruning over the abstracted tree, with external sampling making it tractable. Validated first on Kuhn and Leduc against known equilibria, then on real mechanics.
-
-**Evaluation**: exact best-response exploitability where the chance space is enumerable, and a sampled Local Best Response (LBR) estimator for the non-enumerable full game.
-
-**Subgame Resolving**: a depth-limited real-time solver that, instead of playing the blueprint directly, re-solves the current public state within a time budget using Bayesian belief tracking — the component that turns a blueprint into a strong player.
-
-Every one of these depends on `poker-core`'s performance. At tens of millions of node visits per second on a single core, the bottleneck sits where it should: in abstraction quality and CFR efficiency, not the engine.
-
----
-
-## Summary
-
-`poker-core` is a performance-critical system with a clear contract and explicit, sometimes-reversed tradeoffs:
-
-- **Single-byte card encoding** enables one-instruction rank/suit extraction and trivial rank bitmasks
-- **Two evaluators** — an algorithmic single-pass reference and a compact compile-time LUT (the hot path) — give both a correctness oracle and speed, without a giant cache-evicting table
-- **Bitmask player state** packs six players' status into two bytes
-- **Pre-dealt board cards** enable Public Chance Sampling without complicating the engine
-- **Delta undo** records only what changed (64 bytes/record), keeping tree traversal allocation-free
-- **Integer pot-fraction sizing** keeps the abstract game tree deterministic across platforms
-- **Abstract action space** makes the tree finite while preserving the strategically important sizes
-- **Pre-allocated undo stack** removes heap allocation from the hot path entirely
-
-The result is an engine that traverses tens of millions of nodes per second on a single core, with hand evaluation an order of magnitude off the critical path — fast enough that solver convergence is bottlenecked by abstraction and algorithm quality, not by the engine. That's the goal: infrastructure that disappears.
-
----
-
-*This article describes the `poker-core` crate as implemented in this repository. The broader solver pipeline — DCFR/MCCFR, information abstraction, exploitability evaluation, and subgame resolving — lives in `poker-ai`; see [architecture.md](architecture.md) for the system design, [options.md](options.md) for every implemented option, and [summary.md](summary.md) for measured results.*
+`poker-core` only knows the rules. The solver, the card abstraction and the live bot are in `poker-ai`: see [architecture.md](architecture.md) for how they fit together and [summary.md](summary.md) for how well they play.

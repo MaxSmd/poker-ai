@@ -1,137 +1,127 @@
-# Poker AI — Technical Report
+# Results
 
-A heads-up No-Limit Texas Hold'em agent written from scratch in Rust,
-following the Libratus/DeepStack architecture: a coarse
-**blueprint strategy** trained offline by Monte-Carlo CFR over a card and
-betting abstraction, refined at play time by **depth-limited continual
-re-solving** with a counterfactual-value gadget. It plays the public
-[Slumbot](https://www.slumbot.com) benchmark over its HTTP API at 200 bb; its
-current result is a small loss that is not statistically distinguishable from
-break-even.
+What has been measured, what it means, and what is still unknown. For how the
+system works see [architecture.md](architecture.md).
 
-## Current results
+**Units.** *bb/100* is big blinds won per 100 hands. *mbb/hand* is thousandths of a
+big blind per hand. ± is a 95% confidence interval. *Luck-adjusted* results remove
+card luck, and the luck of the bot's own random choices, without changing the
+expected result.
 
-Slumbot, 200 bb, luck-adjusted bb/100 ± 95% CI (2026-12). The blueprint is
-`data/bp_fine`: caps 3,3,2,1, 12000/12000/1200 buckets, DCFR (1.5, 0.5, 2), no
-baseline.
+## Against Slumbot
 
-| Agent | Hands | Result |
+200 bb, luck-adjusted, late 2026. All rows use the production blueprint
+(`data/bp_fine`: raise caps 3,3,2,1; 12000/12000/1200 buckets; DCFR 1.5, 0.5, 2; no
+baseline), after 10 or 20 billion training iterations.
+
+| Agent | Hands | bb/100 |
 |---|---|---|
-| **20B-iteration blueprint + safe flop/turn search** (`--search`) | 20k | **−6.8 ± 22.0** |
-| the same search without its safety gadget (two matches) | — | −32.2 ± 21.2, −33.6 ± 24.1 |
-| 20B blueprint, no search | 10k | −19.6 ± 27 |
-| 10B blueprint, no search | 40k | −4 ± 14 |
+| **20B blueprint + safe flop and turn search** | 20,000 | **−6.8 ± 22.0** |
+| 20B blueprint, no search | 10,000 | −19.6 ± 27.0 |
+| 20B blueprint + search without its safety gadget, match 1 | 20,000 | −32.2 ± 21.2 |
+| the same, match 2 | — | −33.6 ± 24.1 |
+| 10B blueprint, no search | 40,000 | −4.8 ± 14.1 |
 
-These intervals overlap: safe search is kept because it did at least as well as
-its own blueprint, not because it is proven better.
+What this supports:
 
-## First blueprint run
+- **The bot is close to Slumbot, probably slightly behind.** Only the unsafe search
+  loses by more than its margin of error.
+- **Safe search is not proven to help.** Every interval in the table overlaps the
+  others. It was kept because it did at least as well as its own blueprint, a rule
+  fixed before the match.
+- **Training from 10B to 20B iterations showed no gain** within this noise.
 
-All figures below come from **one** earlier blueprint run — 200 bb, cap-3, `--soa
---atomic`, 3×10⁹ iterations — and describe that artifact, not the current
-defaults in `cluster` / `train`, which have moved since.
+All of these matches used the older river solve. The safe river solve described next
+has no completed match yet. A 100,000-hand match started on 2026-12-24.
+
+## The safe river solve
+
+The leak: as small blind facing a river bet of 40–80% of the pot, the bot raised about
+40% of the time and Slumbot about 15%. The fix solves from the opponent's decision
+and holds it to its blueprint values
+([architecture.md](architecture.md#river-re-solve)).
+
+`scripts/river_check.sh`, trained blueprint, 2026-12-22:
+
+| | Old solve | Safe solve | Slumbot |
+|---|---|---|---|
+| Raises | 42% | 17% | 14% |
+| Folds | 23% | 29% | 46% |
+| Won by a best-responding opponent, % of the pot (first 8 of 30 rivers) | 254 ± 222 | 1.1 ± 0.5 | — |
+
+**By the rule fixed beforehand this is a fail.** The raise rate and the exact check
+passed; the fold rate had to be within 10 points of Slumbot's and was not. A later
+look at 4,368 logged spots suggests the fold gap costs about 1 bb/100 at most, so
+matching Slumbot's fold rate was a poor criterion. The 100,000-hand match is a
+deliberate exception to the rule.
+
+## The first full blueprint (July 2026)
+
+An older artifact with different settings: cap 3 on every street, 1500/1500/800
+buckets, 3 billion iterations.
 
 | Metric | Result |
 |---|---|
-| **Slumbot, 10k hands, 200 bb** | **+7.9 ± 26.0 bb/100** (luck-adjusted; raw +11.0 ± 31.1) |
-| **Blueprint exploitability** | **2909.8 mbb/hand** vs a card-exact best response (3.85× better than the prior abstraction's 11207.0) |
-| Blueprint scale | 464M info sets, 517K betting sequences, 12.45 GB (f32 SoA) |
-| Training cost | 3×10⁹ MCCFR iterations / 3.15×10¹² nodes in 13.9 h on 32 cores (**62.9M nodes/s**) |
-| Card abstraction | 1500 flop / 1500 turn / 800 river buckets over 1.29M / 13.96M / 123.16M canonical situations |
-| Play-time re-solve | ~1–2 s per river decision, full 1326-hand ranges |
-| Test suite | `./check.sh all` green — 0 failures, 0 clippy warnings, 0 rustdoc warnings; deterministic per seed |
+| Slumbot, 10,000 hands, luck-adjusted | +7.9 ± 26.0 bb/100 (raw +11.0 ± 31.1) |
+| Exploitability of the blueprint (`play expl`) | 2909.8 mbb/hand; the blueprint before it, 11207.0 |
+| Size | 464M information sets, 517K betting sequences |
+| Training | 3.15 × 10¹² nodes in 13.9 h on 32 threads (62.9M nodes/s) |
 
-The exploitability figure is measured against a **card-exact** nemesis (it sees
-exact hole cards; the blueprint sees only buckets), so it upper-bounds the cost
-of abstraction rather than describing play against real opponents — the deployed
-agent re-solves the river instead of playing the raw blueprint.
+The positive result is not significant: the interval crosses zero, and 62 hands played
+for whole stacks (0.6%) account for 194% of the winnings.
 
-## Key technologies
+The exploitability figure looks large because the best response sees exact cards while
+the blueprint sees only buckets, and because it covers the raw blueprint without any
+solving at the table. Use it to compare blueprints, not to judge the live bot.
+Production blueprints have no published figure yet.
 
-**Game engine** (`poker-core`) — zero-allocation state machine with
-mutate-and-undo for CFR traversal; Cactus-Kev-style lookup-table 7-card
-evaluation; pot-fraction action abstraction with configurable raise caps.
+## Checks against known answers
 
-**Information abstraction** — exact equity features (scalar equity, equity
-histograms, opponent-cluster hand strength / OCHS); suit-isomorphic canonical
-hand indexing for dedup; K-means (flop/turn) and an exact 1-D dynamic program
-(river) for bucketing; full-coverage precompute parallelised over boards with
-per-board deterministic RNG streams.
-
-**Solvers** — vanilla CFR (exact oracle), Discounted CFR (α,β,γ)=(1.5,0,2),
-external-sampling MCCFR with a control-variate baseline for variance reduction,
-CFR⁺ with alternating regret-matching⁺ and linear averaging, optimistic /
-predictive regret updates, and regret-based pruning.
-
-**Storage & parallelism** — flat structure-of-arrays regret table (24 B per
-info set vs ~350 B on a hash map; all-`f32` accumulators, the strategy sum
-stochastically rounded so long-run averaging cannot freeze); two parallel training paths, a bit-reproducible mini-batch scheme
-and a lock-free atomic CAS scheme measured at **4.5×** the batched path;
-atomic checkpointing with resume.
-
-**Continual re-solving** — vectorized public-tree CFR⁺ over full 1326-combo
-range vectors with inclusion-exclusion reach folding and pre-sorted showdown
-tables; Bayesian range tracking with card removal; CFV-gadget re-solving for
-theoretical safety across successive decisions; multi-valued continuation leaves
-at depth cuts; explicit river chance nodes on turn re-solves.
-
-**Deployment** — dual-state tracking mirroring the real hand inside the abstract
-game, with randomized pseudo-harmonic action translation (Ganzfried & Sandholm)
-for off-tree opponent bets; Bayesian range tracking with card removal at every
-decision; the blueprint is loaded from the flat SoA artifact the trainer writes.
-
-**Evaluation** — vectorized exact best response over the abstract game,
-AIVAT-style chance-only control variates for variance-reduced match scoring,
-sampled best response (LBR family) for non-enumerable games, and an exact
-betting-tree enumerator for memory budgeting before a run.
-
-## Validation
-
-Every component is gated against an independently derived ground truth.
-
-| Gate | Result |
+| Check | Result |
 |---|---|
-| Kuhn / Leduc poker | Converge to known game values (−1/18; −0.0856 over 288 info sets) |
-| Vectorized best response | Matches an independent scalar oracle to **1e-8** per hand, both seats |
-| Full-river turn re-solve | **0.0014 bb** exploitable vs 1.44 bb for a leaf-cut re-solve (~1000×) |
-| Multi-valued leaves (K=4) | **0.00037 bb** vs 1.37 bb single-continuation (~3700×) |
-| CFR⁺ vs DCFR on a subgame | 0.0055 bb vs 0.0294 bb at equal iteration budget |
-| Blueprint warm start | 3 iterations: 3.27 bb cold → **0.0048 bb** warm-started |
-| CFV gadget | Opponent best response bounded by the unconstrained bootstrap ± 0.02 bb |
-| Luck adjustment | Removes 301.9 bb of card luck over 10k hands; 1.20× tighter CI |
+| Kuhn and Leduc poker | converge to the known values (−1/18, and −0.0856 with 288 information sets) |
+| Best response to the blueprint | matches an independent scalar version to 1e-8 per hand |
+| River, turn and flop re-solve | near-zero exploitability when scored by the reference that enumerates every deal |
+| Re-solve on different thread counts | identical bit for bit |
+| Turn re-solve including real river betting | 0.0014 bb exploitable, against about 1.4 bb when cut at the river |
+| Four leaf continuations instead of one | 0.00037 bb against 1.37 bb, in the game with four continuations |
+| CFR⁺ against DCFR on a river, equal iterations | 0.0055 bb against 0.0294 bb |
+| Starting from the blueprint, 3 iterations | 0.0048 bb, against 3.27 bb from scratch |
+| Safe search on a small turn | the opponent's best response gains no more than against the blueprint, within 0.02 bb |
+
+`./check.sh all` runs these. The four rows giving two exploitability figures measure
+small test games, not play against real opponents.
 
 ## Findings
 
-- **Info-set count is a poor proxy for exploitability contribution.** River
-  buckets are 93% of all info sets, yet tripling *flop and turn* resolution drove
-  the 3.85× exploitability improvement: best-response profit is weighted by reach
-  frequency × money at stake, and early-street errors compound into every later
-  street.
-- **The gap to a larger static bot is the betting abstraction, not the card
-  abstraction.** Slumbot's published figures are ~6M betting sequences and 5.7B
-  info sets against this system's 517K and 464M — 11.6× apart on sequences but
-  only ~2.5× on buckets. Matching it by table size implies ~270 GB; real-time
-  re-solving aims to close the same gap inside a 32 GB budget.
-- **Coarse river buckets are cheap when the river is re-solved.** A static bot
-  must play the river from its blueprint; this one solves it live, so abstraction
-  budget belongs on the streets that are *not* re-solved.
-- **Abstraction coarseness manifests as identifiable strategic error.** A
-  measured big-blind over-fold (~35% versus a theoretical 20–25%, with an
-  inverted hand ordering) was traced to kicker-quality distinctions erased by
-  coarse flop/turn buckets, and closed by finer buckets alone — confirmed
-  independently by the strategy chart, the exploitability metric, and the match
-  result (big-blind preflop −29/−33 → **−11.0 ± 9.4 bb/100**).
-- **Algorithmic caveats worth recording:** DCFR's advantage is variance
-  suppression and appears only under sampling; CFR⁺ requires alternating
-  updates; naive predictive/optimistic CFR⁺ diverged on Leduc and is deferred in
-  favour of plain CFR⁺.
+- **Early streets matter more than their size suggests.** River buckets were 93% of
+  the first blueprint's information sets. The retrain that made it 3.85 times less
+  exploitable left them alone and tripled the flop and turn buckets. It also trained
+  1.5 times longer and changed the smallest open from 2.5 to 2 bb, so the buckets are
+  the likely main cause, not a proven one.
+- **Coarse buckets cause recognisable mistakes.** The big blind used to fold about
+  35% to the smallest open, and folded K3 offsuit more often than 65 offsuit. After
+  that same retrain it folded about 21% in a sensible order, and its result in hands
+  that ended before the flop went from about −30 to −11.0 ± 9.4 bb/100.
+- **The leaf model decides whether a cut-off solve is usable.** Letting the opponent
+  pick the river pot per hand folded 81% to turn leads. Letting both players continue
+  with versions of the blueprint does not have that problem.
+- **Safety mattered more than search.** The unsafe search beat its own blueprint in
+  local duels and lost clearly to Slumbot. It had learned to exploit an opponent that
+  plays like the blueprint.
+- **Slumbot's size advantage is in bets, not cards.** By its published figures it has
+  about 6 million betting sequences and 5.7 billion information sets. That is 11.6
+  times the sequences of the first blueprint, with about the same number of buckets for
+  each (roughly 950 against 900). Matching it by table size would take around 270 GB;
+  solving at the table is the cheaper way to close the gap.
 
 ## Limits
 
-These describe the first run above. Its match result is not statistically significant on its own
-(+7.9 ± 26.0 crosses zero), and 62 stack-off hands (0.6%) account for 194% of
-net winnings; the preflop sub-lines are the statistically conclusive part. Turn
-and flop re-solving are implemented, tested, and wired but off by default —
-unmeasured in match play, and the largest known remaining leak sits exactly
-there (big blind, flop seen: −102.3 ± 21.4 bb/100). The system is heads-up only;
-multiway subgames and a 6-max blueprint are unbuilt.
+- Match noise is large: about ±22 bb/100 at 20,000 hands and ±10 at 100,000. Most
+  single improvements are smaller.
+- Two known gaps in the bet menu: the flop has no half-pot size, and the production
+  blueprint allows one river raise.
+- In the first match the largest leak was the big blind once it saw a flop: −102.3 ±
+  21.4 bb/100. That was before the finer blueprint and flop and turn search.
+- The bot does not adapt to its opponent.
+- Heads-up only.

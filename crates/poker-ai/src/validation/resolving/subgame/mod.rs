@@ -1,28 +1,19 @@
 //! Depth-limited subgame solver.
 //!
-//! Resolving turns the public state at the resolve root into a *subgame* and
-//! solves it from scratch within a time budget, so the bot can answer bet sizes
-//! the blueprint never abstracted.  This models the subgame as a [`Game`] and
-//! hands it to the CFR⁺ core ([`PredictiveSolver`](crate::validation::solver::predictive::PredictiveSolver)):
+//! Models the subgame below a public state as a [`Game`] and hands it to the CFR⁺
+//! core ([`PredictiveSolver`](crate::validation::solver::predictive::PredictiveSolver)):
 //!
 //!  * **Chance** = the deal of both players' hole cards from their belief ranges
-//!    ([`BeliefState`]), with card removal — i.e. the standard *range vs range*
-//!    root.
+//!    ([`BeliefState`]), with card removal.
 //!  * **Play** = real `poker-core` betting from the root public state, so any
 //!    bet size is handled exactly.
-//!  * **Leaves** = either a real terminal (fold/showdown), scored by
-//!    `poker-core`, or the **depth limit** (the tree is cut when the street
-//!    advances past the limit), scored by a pluggable [`LeafEvaluator`].  A river
-//!    subgame has no depth cut and is solved exactly to showdown.
+//!  * **Leaves** = a real terminal, or the **depth limit** (the tree is cut when
+//!    the street advances past it), scored by a pluggable [`LeafEvaluator`].  A
+//!    river subgame is solved exactly to showdown.
 //!
-//! Because the range-vs-range chance is *enumerable*, the resolved strategy can
-//! be checked with the exact best response in [`crate::validation::solver::best_response`]
-//! — the validation anchor used in the tests.
-//!
-//! Scale note: enumerating `range × range` deals is tractable for the small
-//! ranges resolving narrows to, but full 1326×1326 ranges need the vectorized
-//! public-tree formulation (each public node carrying a value vector over all
-//! hands) rather than this explicit-deal tree — a later optimization.
+//! The chance is *enumerable*, so the resolved strategy can be checked with the
+//! exact best response in [`crate::validation::solver::best_response`].  That
+//! limits it to small ranges; full ones need [`crate::resolving::vector_cfr`].
 
 mod solver;
 #[cfg(test)]
@@ -92,26 +83,6 @@ pub struct SubgameNode {
     continuation: Option<u8>,
 }
 
-impl SubgameNode {
-    /// Build the initial play node for a deal: `template` with the two players'
-    /// hole cards set (`holes[p]` to player `p`).  This is the deal-rooted state
-    /// the [`Subgame`] places under its chance root — exposed so the re-solving
-    /// gadget ([`crate::validation::resolving::gadget`]) can root its Follow subtree on the
-    /// same betting tree.
-    pub fn deal(template: &GameState, holes: [[u8; 2]; 2]) -> Self {
-        let mut gs = template.clone();
-        gs.hole_cards[0] = holes[0];
-        gs.hole_cards[1] = holes[1];
-        SubgameNode { gs: Some(gs), history: Vec::new(), continuation: None }
-    }
-
-    /// Hole cards of `player` at a play node (`None` at the pre-deal chance root).
-    /// Used by counterfactual-value extraction to group deals by a player's hand.
-    pub fn hole_cards(&self, player: usize) -> Option<[u8; 2]> {
-        self.gs.as_ref().map(|gs| gs.hole_cards[player])
-    }
-}
-
 /// A depth-limited heads-up subgame as a [`Game`].
 pub struct Subgame<'a> {
     deals: Vec<Deal>,
@@ -122,8 +93,8 @@ pub struct Subgame<'a> {
     outcomes: Vec<(SubgameNode, f64)>,
     leaf_eval: &'a dyn LeafEvaluator,
     big_blind: f64,
-    /// Number of opponent continuations `K` offered at each depth-limit leaf
-    /// `K = 1` ⇒ leaves are plain terminals (legacy behaviour).
+    /// Number of opponent continuations `K` offered at each depth-limit leaf.
+    /// `K = 1` ⇒ leaves are plain terminals.
     k: usize,
     /// The player who chooses the continuation at a leaf — the opponent of the
     /// resolve-root actor, whose post-leaf adaptation the resolve must be robust
@@ -162,25 +133,6 @@ impl<'a> Subgame<'a> {
         self.deals.len()
     }
 
-    /// Build a **play-only context** rooted at `template` — the same betting
-    /// tree, leaf evaluation, and `info_key` behaviour as [`Self::new`], but with
-    /// no enumerated deals (`chance_outcomes` is unused).  The re-solving gadget
-    /// ([`crate::validation::resolving::gadget`]) drives its own chance and delegates each
-    /// play node's [`Game`] methods to this context, so gadget play info sets
-    /// share the exact keyspace of a plain [`Subgame`] resolve.
-    pub fn play_context(template: &GameState, leaf_eval: &'a dyn LeafEvaluator) -> Self {
-        let big_blind = template.big_blind as f64;
-        let chooser = 1 - template.current_player();
-        let k = leaf_eval.num_continuations().max(1);
-        Self { deals: Vec::new(), outcomes: Vec::new(), leaf_eval, big_blind, k, chooser }
-    }
-
-    /// The precomputed chance children `(deal-rooted node, probability)` — the
-    /// per-deal roots counterfactual-value extraction iterates over.
-    pub fn outcomes(&self) -> &[(SubgameNode, f64)] {
-        &self.outcomes
-    }
-
     /// True when the engine's current street wants a board card the template does
     /// not have — i.e. play has advanced past the known board (a normal
     /// street-close at the depth limit, or an all-in run-out beyond it).  Such a
@@ -191,8 +143,8 @@ impl<'a> Subgame<'a> {
     }
 
     /// A depth-limit leaf with `K > 1` continuations that the opponent has not
-    /// yet chosen between — a decision node for [`Self::chooser`], not a terminal
-    /// False when `K = 1` (leaves are plain terminals).
+    /// yet chosen between — a decision node for [`Self::chooser`], not a
+    /// terminal.  False when `K = 1` (leaves are plain terminals).
     fn pending_continuation(&self, state: &SubgameNode) -> bool {
         self.k > 1
             && state.continuation.is_none()

@@ -1,25 +1,11 @@
-//! The cursor fast path: zero-per-node-allocation traversals.
+//! The cursor fast path: traversals without per-node allocation.
 //!
-//! The clone-based [`Game`] trait returns a freshly-allocated child on every
-//! `apply`.  For the real-mechanics blueprint games that wrap a
-//! `poker_core::GameState`, that clone drags along a pre-allocated `UndoStack`,
-//! so the traversal heap-allocates on *every node* — discarding the
-//! zero-allocation mutate-and-undo design `poker_core` was built for.  These
-//! methods are the same external-sampling MCCFR as the clone path, but driven
-//! through [`CursorGame`]: a single `GameState` is walked in place
-//! (`apply`/`undo`), the legal-action list is computed once per node and held on
-//! the stack frame, and information keys are folded without a per-node `Vec`.
-//! They reuse every regret/strategy/baseline helper unchanged and are
-//! **bit-identical** to the clone-based path for a fixed seed (proven by the
-//! `*_matches_clone_*` tests).
-//!
-//! The name is now literal.  It originally described only the eliminated
-//! `GameState` clone, while the traverser still allocated four `Vec`s per
-//! decision node — the regret-matched strategy (two, inside `Node::strategy`),
-//! the per-action utilities, and the traversed flags — plus a fifth cloning the
-//! RBP streaks.  All five are gone: `[f64; MAX_ACTIONS]` stack buffers and a
-//! `u8` traversed bitmask, the same shape the atomic trainer already used.  On
-//! the blueprint's ~10¹² node visits that is not a rounding error.
+//! The clone-based [`Game`] trait copies the state on every `apply`, and with a
+//! `poker_core::GameState` inside, that means a heap allocation per node.  These
+//! methods run the same external-sampling MCCFR through [`CursorGame`] instead:
+//! one state walked in place with `apply`/`undo`, and all per-node scratch on
+//! the stack.  They are **bit-identical** to the clone path for a fixed seed
+//! (`*_matches_clone_*` tests).
 
 use rayon::prelude::*;
 

@@ -12,16 +12,12 @@
 ///
 /// `skip` is how many leading `argv` entries to ignore (1 for the program name,
 /// 2 when a subcommand follows it).  `allowed` lists flag names *without* the
-/// leading dashes; a flag may appear as `--name` or `--name=value`, so only the
-/// part before `=` is matched.  `max_positionals` bounds the non-flag arguments
-/// the command accepts.
+/// leading dashes; only the part before `=` is matched.  `max_positionals`
+/// bounds the non-flag arguments.
 ///
-/// **Every positional in this project is numeric** (iteration counts, stack
-/// depths, seeds, bucket counts), so a non-numeric one is rejected regardless of
-/// the budget.  That is the check that catches the dangerous typo: `--data dir`
-/// written with a space instead of `=` leaves the flag valueless *and* parks the
-/// path in a positional slot, so the tool silently reads and writes the default
-/// directory instead of the one that was asked for.
+/// **Every positional in this project is numeric**, so a non-numeric one is
+/// always rejected.  That catches `--data dir` written with a space, which would
+/// otherwise silently use the default directory.
 pub fn validate_flags(args: &[String], skip: usize, allowed: &[&str], max_positionals: usize) {
     let mut positionals = 0;
     for a in args.iter().skip(skip) {
@@ -112,9 +108,9 @@ mod tests {
     }
 
     /// A space-separated flag value parks a non-numeric token in a positional
-    /// slot.  Guarded in a subprocess because rejection exits the process — this
-    /// is the case that silently wrote to the default directory before the
-    /// numeric rule existed.
+    /// slot.  Guarded in a subprocess because rejection exits the process;
+    /// without the numeric rule this would silently write to the default
+    /// directory.
     #[test]
     fn rejects_a_space_separated_flag_value() {
         let exe = std::env::current_exe().expect("test binary path");

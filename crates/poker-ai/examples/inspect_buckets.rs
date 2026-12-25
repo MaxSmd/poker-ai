@@ -1,17 +1,14 @@
-//! Bucket-quality inspector ("inspect bucket contents
-//! manually — each bucket should contain hands that feel intuitively similar").
+//! Bucket-quality inspector: print bucket contents for a manual check that each
+//! bucket holds hands that feel intuitively similar.
 //!
 //! Builds a fresh river abstraction on one fixed board — enumerate every hole
 //! pair, cluster them, then print each bucket with its equity band and example
 //! hands.  A coherent abstraction shows tight per-bucket equity ranges that tile
 //! [0, 1] monotonically.
 //!
-//! Note on the feature: on a *complete* river board the equity distribution is a
-//! point mass, so `ehs_histogram` is one-hot and K-means on one-hot vectors
-//! degenerates (it produced one incoherent catch-all bucket spanning the whole
-//! equity range).  The river is therefore clustered on the **scalar equity**;
-//! the multi-bin histogram feature is for the flop and turn, where the runout
-//! makes the distribution genuinely spread.
+//! On a *complete* board the equity distribution is a point mass, so K-means on
+//! its histogram degenerates.  The river is therefore clustered on the **scalar
+//! equity**; the histogram feature is for the flop and turn.
 //!
 //! Run: cargo run --release --example inspect_buckets [k]
 

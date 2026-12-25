@@ -1,32 +1,22 @@
 //! Offline information-abstraction builder.
 //!
 //! Built **per board** via the equity sweep ([`board_equities`] /
-//! [`board_histograms`]): one board scores all ~1081 holes at once in
-//! O(n log n), so the feature for every situation is **exact and ~1000× cheaper**
-//! than the old per-hand O(n²) enumeration / Monte-Carlo rollout (exact, low-noise
-//! histograms cluster better — sampling noise is the ceiling).
+//! [`board_histograms`]), which scores all ~1081 holes at once, exactly.  Boards
+//! are enumerated by a suit-isomorphic indexer and processed in parallel; each
+//! emits `(joint slot, feature)` entries that are merged into the flat
+//! [`EquityCache`].  Different raw boards may write the same slot, always with the
+//! same feature.
 //!
-//! Boards are enumerated by a suit-isomorphic board indexer and processed in
-//! parallel; each board emits `(joint slot, feature)` entries that are merged
-//! serially into the flat [`EquityCache`] keyed by the joint suit-isomorphic
-//! `(hole, board)` index.  Writes to a joint slot from different raw boards are
-//! idempotent (suit-iso ⇒ identical feature), and iterating canonical boards ×
-//! all holes covers every joint class.
+//!  * **River** — exact scalar equity, clustered by the exact 1-D DP.  With
+//!    `POKER_AI_RIVER_OCHS=1`, the [`OCHS_K`]-dim opponent-cluster feature
+//!    instead, clustered by L2 K-Means++: better buckets at equal count
+//!    (`examples/bench_ochs.rs`) for a K× larger equity cache.
+//!  * **Flop / turn** — exact equity histograms, clustered by L2 K-Means++.
 //!
-//!  * **River** — exact scalar equity (1 bin), clustered by the exact 1-D DP.
-//!    With `POKER_AI_RIVER_OCHS=1`, the river instead uses the exact
-//!    [`OCHS_K`]-dim opponent-cluster-equity feature, clustered by L2 K-Means++
-//!    (strictly better buckets at equal count — see `examples/bench_ochs.rs` —
-//!    at a K× larger equity cache; the bucket map is unchanged size).
-//!  * **Flop / turn** — exact equity-distribution histograms, clustered by L2
-//!    K-Means++.
-//!
-//! **Scale.** Full coverage is the cloud burst (`cap = 0` on a big machine).
-//! Locally, `cap` limits the boards processed, and any street whose flat cache
-//! would exceed the memory budget is skipped (turn @ 50 bins = 2.8 GB, so the
-//! 1.5 GB default skips it). On a bigger box raise the budget with
-//! `POKER_AI_CLUSTER_MEM_GB` so the turn street builds too — e.g. on a 64 GB
-//! server `POKER_AI_CLUSTER_MEM_GB=8 cluster 0` builds all three streets full.
+//! **Scale.** `cap` limits the boards processed, and a street whose cache would
+//! exceed the memory budget is skipped (the turn needs 2.8 GB, over the 1.5 GB
+//! default).  For all three streets in full on a server:
+//! `POKER_AI_CLUSTER_MEM_GB=8 cluster 0`.
 //!
 //! ```text
 //! cluster [cap] [seed] [flop_k] [turn_k] [river_k] [--data=DIR]
@@ -52,7 +42,7 @@ use poker_ai::abstraction::features::{
 use poker_ai::abstraction::hand_index::HandIndexer;
 use poker_ai::util::cli::{data_dir, validate_flags};
 
-/// Histogram resolution for flop/turn (plan: 50-bin equity histograms).
+/// Histogram resolution for flop/turn.
 const BINS: usize = 50;
 /// Default per-street flat-cache budget; a street whose cache would exceed it is
 /// skipped (the cloud burst's job). Override with `POKER_AI_CLUSTER_MEM_GB` —
@@ -218,9 +208,8 @@ fn main() {
     let seed: u64 = nums.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
     // Bucket targets: [flop] [turn] [river], same positional shape as
     // `memory_estimate` so the two tools stay in lockstep — check the
-    // footprint there BEFORE spending the build time here.  Defaults bumped
-    // from the original 500/500/800 plan minimum: river dominates node count
-    // (~78% of all info sets) so it gets the largest multiplier.
+    // footprint there BEFORE spending the build time here.  The river
+    // dominates node count (~78% of all info sets), so it gets the most.
     let flop_buckets: usize = nums.get(2).and_then(|s| s.parse().ok()).unwrap_or(1500);
     let turn_buckets: usize = nums.get(3).and_then(|s| s.parse().ok()).unwrap_or(1500);
     let river_buckets: usize = nums.get(4).and_then(|s| s.parse().ok()).unwrap_or(3000);

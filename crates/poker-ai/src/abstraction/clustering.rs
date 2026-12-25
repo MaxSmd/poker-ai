@@ -1,25 +1,16 @@
 //! K-Means++ clustering with L2 distance on equity histograms.
 //!
-//! This is the clusterer that turns per-hand equity histograms (from
-//! [`super::features`]) into the bucket assignments the solver indexes.  The
-//! plan is specific about the choices and the reasons:
+//! Turns per-hand equity histograms (from [`super::features`]) into the bucket
+//! assignments the solver indexes.
 //!
-//! * **L2 distance on fixed-bin histograms**, not raw Earth Mover's Distance.
-//!   EMD has no closed-form centroid (the barycenter needs a linear program per
-//!   iteration), whereas L2's centroid is just the mean of the histograms —
-//!   trivial and fast — and L2 on a fixed binning is a well-known, empirically
-//!   strong proxy for EMD in poker abstraction.
-//! * **K-Means++ seeding**, so initial centroids are spread out (chosen with
-//!   probability ∝ squared distance to the nearest existing centroid) rather
-//!   than clumping and producing dead clusters.
+//! * **L2 distance**, not Earth Mover's Distance: L2's centroid is just the mean,
+//!   while EMD's needs a linear program per iteration.  On fixed bins L2 is a
+//!   strong proxy for EMD.
+//! * **K-Means++ seeding**, so initial centroids are spread out rather than
+//!   clumping and producing dead clusters.
 //!
-//! The RNG is a seeded `xorshift64*` for reproducible bucketings.
-//!
-//! **Parallelism.** The two per-point hot loops — the K-Means++ nearest-distance
-//! update and Lloyd's assignment step — are run with Rayon across points.  Both
-//! are pure argmin/min reductions whose output order is fixed by the point
-//! index, so the parallel result is **bit-identical** to the serial one and the
-//! bucketing stays reproducible; only the seeding RNG draws stay sequential.
+//! Reproducible: the RNG is seeded, and the parallel loops (nearest distance,
+//! assignment) give results **bit-identical** to a serial run.
 
 use rayon::prelude::*;
 
@@ -152,14 +143,14 @@ pub fn kmeans(data: &[Vec<f64>], k: usize, seed: u64, max_iters: usize) -> KMean
 /// Globally-optimal 1-D clustering into `k` contiguous groups (Ckmeans dynamic
 /// program), for a **scalar** feature such as river equity.
 ///
-/// K-means on a scalar is the wrong tool — Lloyd's only finds a local optimum and
-/// (on the river's near-degenerate distribution) collapses into incoherent
-/// catch-all buckets.  In one dimension the optimum is a set of contiguous
-/// intervals, found exactly by the O(k·m²) DP that minimises the weighted
-/// within-cluster sum of squares.  `values` must be sorted ascending and
-/// distinct; `weights[i]` is how many situations carry `values[i]`.  Returns the
-/// cluster id (`0..k`, non-decreasing with value) for each input value.
-/// Deterministic — no seed, no iteration count.
+/// On a scalar, K-means only finds a local optimum, and on the river it collapses
+/// into incoherent catch-all buckets.  In one dimension the optimum is a set of
+/// contiguous intervals, found exactly by an O(k·m²) DP over the weighted
+/// within-cluster sum of squares.
+///
+/// `values` must be sorted ascending and distinct; `weights[i]` is how many
+/// situations carry `values[i]`.  Returns the cluster id (`0..k`, non-decreasing)
+/// for each value.  Deterministic.
 pub fn cluster_1d(values: &[f64], weights: &[u64], k: usize) -> Vec<usize> {
     let m = values.len();
     assert_eq!(weights.len(), m, "values and weights must have equal length");

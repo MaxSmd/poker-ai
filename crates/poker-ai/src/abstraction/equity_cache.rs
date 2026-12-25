@@ -1,17 +1,12 @@
-//! Canonical equity cache — a **flat array** over the dense hand
-//! index.
+//! Canonical equity cache — a **flat array** over the dense hand index.
 //!
-//! Equity-distribution computation over millions of boards is the most
-//! compute-bound offline step, and it is full of suit-isomorphic redundancy.
-//! Keyed on the dense [`HandIndexer`], the cache is a flat `Vec<f32>`: slot
-//! `index(hole, board)` holds that canonical situation's `bins`-bin histogram.
-//! No hashing, no `Vec<u8>` keys, and the offline build fills the slots by
-//! partitioning the index range (see `bin/cluster`) instead of merging per-board
-//! maps.
+//! Slot `index(hole, board)` of the [`HandIndexer`] holds that canonical
+//! situation's `bins`-bin equity histogram.  Suit-isomorphic boards share slots,
+//! so nothing is computed twice.
 //!
-//! Unfilled slots carry a `NaN` sentinel, so a *partial* build (the local
-//! flop/prefix pass) and a full one (the cloud burst) share the same structure.
-//! Histograms are `f32` to halve the footprint; the clusterer promotes to `f64`.
+//! Unfilled slots carry a `NaN` sentinel, so partial and full builds share the
+//! same structure.  Histograms are `f32` to halve the footprint; the clusterer
+//! promotes to `f64`.
 
 use std::io;
 use std::path::Path;

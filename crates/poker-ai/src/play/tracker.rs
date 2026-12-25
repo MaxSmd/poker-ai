@@ -1,28 +1,23 @@
 //! Dual-state tracking: mirror a **real** hand inside the **abstract** game the
 //! blueprint was trained on.
 //!
-//! The real table (Slumbot: 20 000-chip stacks, arbitrary bet sizes) and the
-//! blueprint's abstract game (small integer chips, pot-fraction raise menu,
-//! raise cap) drift apart the moment an opponent uses an off-tree size.  The
-//! classic remedy is to track both states and translate actions between them
-//! in **pot-fraction space**, which is scale-invariant:
+//! The real table (20 000-chip stacks, arbitrary bet sizes) and the abstract game
+//! (small integer chips, a raise menu, a raise cap) drift apart at the first
+//! off-tree size, so both states are tracked and actions are translated in
+//! **pot-fraction space**, which is scale-invariant:
 //!
-//! * an observed real bet maps to one of the abstract aggressive actions by
+//! * a real bet maps to one of the two neighbouring abstract sizes by
 //!   **randomized pseudo-harmonic mapping**
-//!   ([`poker_core::betting::pseudo_harmonic_weight`], Ganzfried & Sandholm
-//!   2013) over the bracket of neighbouring abstract sizes;
-//! * our own abstract raise translates back to a real amount with the same
-//!   pot fraction, clamped to the real game's legal range.
+//!   ([`poker_core::betting::pseudo_harmonic_weight`]);
+//! * our abstract raise becomes a real amount with the same pot fraction,
+//!   clamped to the real game's legal range.
 //!
-//! Design choice: a real bet is **never mapped to a passive abstract action**.
-//! Mapping a tiny bet to "check" desynchronizes the two states (the abstract
-//! street closes while the real one stays open), which corrupts every later
-//! key in the hand — strictly worse than the slight distortion of rounding the
-//! bet up to the smallest abstract size.  The one exception is aggression past
-//! the abstract raise cap, where no aggressive action exists: the bet maps to
-//! `Call` (exactly how the cap was trained) and the tracker reports the
-//! desync-tolerant [`MapOutcome::None`] for any follow-up the abstract game
-//! has no node for.
+//! A real bet is **never mapped to a passive action**: calling a tiny bet a
+//! check would close the abstract street while the real one stays open, and
+//! corrupt every later key in the hand.  A raise past the abstract cap maps to
+//! all-in.  The one exception is a node with no aggressive action at all (facing
+//! an abstract all-in), where the bet maps to `Call`.  Once the abstract hand is
+//! over, the tracker reports [`MapOutcome::None`].
 
 use poker_core::action::{Action, ActionList};
 use poker_core::betting::pseudo_harmonic_weight;
@@ -37,8 +32,7 @@ use crate::play::protocol::EventKind;
 pub enum MapOutcome {
     /// Apply this abstract action index.
     Index(u8),
-    /// The abstract game has no node for this event (post-cap aggression
-    /// follow-ups) — skip it; the states re-align at the next street.
+    /// The abstract game has no action for this event — skip it.
     None,
 }
 
@@ -207,7 +201,7 @@ impl AbstractHand {
         }
         match cands.as_slice() {
             [] => {
-                // Aggression past the raise cap: trained as a call.
+                // Facing an abstract all-in: only the call is left to take.
                 let i = acts.iter().position(|a| matches!(a, Action::Call | Action::AllIn));
                 i.map(|i| MapOutcome::Index(i as u8)).unwrap_or(MapOutcome::None)
             }
@@ -452,7 +446,8 @@ mod tests {
             });
             h.apply(&g, i as u8);
         }
-        // At the cap the menu is passive-only; a further real raise maps to Call.
+        // At the cap no sized raise is left: a further real raise maps to
+        // all-in, or to Call when facing an abstract all-in.
         let acts = h.actions(&g);
         assert!(acts.iter().all(|a| !matches!(a, Action::Raise(_))), "cap reached");
         let mut unit = || 0.5;

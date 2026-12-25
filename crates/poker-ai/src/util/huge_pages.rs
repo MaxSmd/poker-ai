@@ -1,14 +1,11 @@
 //! Ask the kernel to back a large array with huge pages.
 //!
-//! The regret table and the blueprint are tens of gigabytes read at random:
-//! with 4 KB pages nearly every access also misses the TLB and pays for a page
-//! walk; with 2 MB pages the translations mostly fit in cache.  Many Linux
-//! distributions grant huge pages only on request (`madvise` in
-//! `/sys/kernel/mm/transparent_hugepage/enabled`), so request them.
+//! The regret table and the blueprint are tens of gigabytes read at random: with
+//! 4 KB pages nearly every access also misses the TLB.  Many Linux distributions
+//! grant huge pages only on request (`madvise`), so request them.
 //!
-//! Purely advice: it never changes contents, and a kernel that refuses leaves
-//! things as they were.  It works best before the array is first touched;
-//! memory already in use is only converted in the background.
+//! Purely advice: it never changes contents, and a kernel may refuse.  Works best
+//! before the array is first touched.
 
 /// Advise huge pages for `data`.  A no-op off Linux.
 #[cfg(target_os = "linux")]

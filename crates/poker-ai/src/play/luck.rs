@@ -1,35 +1,23 @@
-//! Luck-adjusted match scoring — an AIVAT-style chance-node control variate
-//! (Burch et al. 2018, restricted to chance events) computed per hand once
-//! both hole cards are known (Slumbot reveals its cards after every hand).
-//! The full estimator also corrects for the players' own actions; this is its
-//! chance-only restriction, plus the action term for our re-solved decisions
+//! Luck-adjusted match scoring — an AIVAT-style control variate (Burch et al.
+//! 2018), computed per hand once both hole cards are known.  It covers chance
+//! events, plus the action term for our re-solved decisions
 //! (`HandState::action_luck_chips`).
 //!
-//! At each board reveal the pot is fixed and the reveal is uniform over the
-//! unseen cards, so with the *check-down value* `v = (equity − ½) · pot` as
-//! the value function, the term
+//! For each board reveal,
 //!
 //! ```text
 //!   c_street = pot_at_reveal · (equity_after_reveal − equity_before_reveal)
 //! ```
 //!
-//! has exactly zero mean given everything that happened before the reveal
-//! (the tower property of exact enumerated equity: the mean of the post-card
-//! equity over all possible cards IS the pre-card equity).  Subtracting the
-//! summed corrections from the raw winnings is therefore **unbiased** for the
-//! true expected winnings, while cancelling run-out luck in proportion to the
-//! pot it swung — the dominant variance source (all-ins, big-pot rivers).
+//! has zero mean given everything before the reveal, because the mean equity
+//! over all possible cards IS the equity before them.  Subtracting these from
+//! the raw winnings is therefore **unbiased**, and cancels run-out luck in
+//! proportion to the pot it swung.  A hand all-in on street `s` reduces to
+//! `pot · (equity_at_s − ½)`, exact all-in equity, which the tests pin.
 //!
-//! For a hand that got all-in on street `s` and checked down, the telescoped
-//! adjustment reduces raw winnings to `pot · (equity_at_s − ½)` — exact
-//! all-in equity cashout — which is the sanity anchor the tests pin down.
-//!
-//! What this deliberately does NOT correct: the luck of the *deal* itself
-//! (that needs a value function approximating `E[winnings | holes]`; the
-//! ½-pot check-down value at a 1.5 bb pot removes almost nothing) and the
-//! opponent's action luck (needs a model of their policy).  Corrections are
-//! only computable when the opponent's cards are known; for hands without
-//! them, use a zero correction — that stays unbiased.
+//! Not corrected: the luck of the *deal* itself, and the opponent's action luck
+//! (it needs a model of their policy).  For hands where the opponent's cards are
+//! unknown, use a zero correction — that stays unbiased.
 
 use crate::abstraction::features::hand_vs_hand_equity;
 use crate::play::protocol::{parse_action, Parsed};

@@ -1,17 +1,14 @@
 //! Info-key construction: how a `(player, cards, board, history)` situation
 //! becomes the `u64` the solver keys on.
 //!
-//! Both traversal paths (clone-based `Game` and the zero-alloc `CursorGame`)
-//! bucket a hand with [`BlueprintHoldem::card_bucket`] and hash it with
-//! [`BlueprintHoldem::key_from_bucket`], so their keys are byte-identical by
-//! construction — the property the bit-identical training gates rely on.  The
-//! cursor path only differs in *when* it buckets: once per deal, not once per
-//! node.  The card half is the per-street bucket (or the raw dense hand index
-//! where no abstraction is loaded).
+//! Both traversal paths (clone-based `Game` and `CursorGame`) bucket a hand with
+//! [`BlueprintHoldem::card_bucket`] and hash it with
+//! [`BlueprintHoldem::key_from_bucket`], so their keys are identical.  The cursor
+//! path only buckets once per deal instead of once per node.
 //!
-//! A game built [`with_dense_keys`](BlueprintHoldem::with_dense_keys) hands
-//! out the dense info-set index as the key instead of the hash — same
-//! partition, but a key that is also a table position.
+//! A game built [`with_dense_keys`](BlueprintHoldem::with_dense_keys) hands out
+//! the dense info-set index instead of the hash — same partition, but a key that
+//! is also a table position.
 
 use poker_core::state::GameState;
 
@@ -63,7 +60,7 @@ impl BlueprintHoldem {
 
     /// Unabstracted key for a post-flop street: the raw dense hand index (which
     /// is itself suit-isomorphic and collision-free).  Used when no bucket map
-    /// covers the situation — the same role the suit-canonical key played before.
+    /// covers the situation.
     fn raw_index(&self, street: usize, hole: &[u8; 2], board: &[u8]) -> u64 {
         let mut cards = [0u8; 7];
         cards[0] = hole[0];
@@ -83,7 +80,7 @@ impl BlueprintHoldem {
     }
 
     /// The information key `player` would have holding `hole` at the public
-    /// situation `(board, history)` — the shared kernel of [`Game::info_key`]
+    /// situation `(board, history)` — the shared kernel of [`crate::games::Game::info_key`]
     /// and the play-time belief updates (which ask "what key — and hence what
     /// blueprint strategy — would the opponent have with *this* hand?").
     pub(super) fn key_for_cards(&self, player: usize, mut hole: [u8; 2], board: &[u8], history: &[u8]) -> u64 {
