@@ -55,6 +55,28 @@ The crossover for β = 0.5 comes at around 10 iterations per information set, ro
 where a production run ends. It was adopted on that basis and has not been compared
 directly at 200 bb.
 
+### Which average to play
+
+The strategy that gets played is an average over the run, and γ sets its weights: t²
+in production. The discount reaches a regret only when its information set is visited,
+so at 200 bb the common lines forget their early mistakes and the rare ones hardly do.
+The two want different averages. `bench_discount -- averages`: exploitability of four
+averages of the same run, 400k iterations, mean of 3 seeds. "Never forgets" is β = 2,
+standing in for the rare lines.
+
+| Game | Regret | t² | t | uniform after 10% | uniform |
+|---|---|---|---|---|---|
+| Leduc | forgets | 0.023 | 0.020 | 0.021 | 0.025 |
+| 12 bb | forgets | 0.0033 | 0.0037 | 0.0053 | 0.0072 |
+| 20 bb | forgets | 0.0030 | 0.0039 | 0.0063 | 0.0118 |
+| Leduc | never forgets | 0.200 | 0.108 | 0.032 | 0.022 |
+| 12 bb | never forgets | 0.193 | 0.109 | 0.037 | 0.011 |
+| 20 bb | never forgets | 0.455 | 0.273 | 0.075 | 0.027 |
+
+A production run is a mix of both, and which average wins there is unmeasured.
+`--also-average=1,0@1000000000` therefore keeps two more beside t², and
+`scripts/retrain.sh` compares the three.
+
 Linear CFR is still required by the 16-bit table. With β = 0 regrets stay small, and
 16-bit rounding error drowns them; under Linear CFR they grow, and it does not.
 

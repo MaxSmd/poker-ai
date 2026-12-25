@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::util::rng::splitmix_stream;
 use crate::games::{CursorGame, IndexedGame, Layout, Span};
+use crate::solver::dcfr::Averaging;
 use crate::solver::variant::Variant;
 use crate::solver::pruning::SampledPruning;
 use crate::solver::regret_table::{sr_add_with, RegretTable};
@@ -44,6 +45,8 @@ struct AtomicTable<'a> {
     regret: *mut f32,
     strategy_sum: *mut f32,
     baseline: *mut f32,
+    /// The averages kept beside `strategy_sum` (usually none).
+    extra: Vec<(Averaging, *mut f32)>,
     /// Length of each array — the bound every span is checked against.
     slots: usize,
     layout: &'a Layout,
@@ -144,13 +147,19 @@ impl AtomicTable<'_> {
     /// The uniform draw is taken **outside** the compare-and-swap, so a
     /// contended retry re-rounds against the value it actually lost to rather
     /// than burning a fresh draw; reusing one draw across retries is still
-    /// unbiased, because each attempt rounds its own exact sum.
+    /// unbiased, because each attempt rounds its own exact sum.  The same draw
+    /// rounds the extra averages, so keeping them leaves the main one as it was.
     #[inline]
-    fn add_strategy(&self, at: Span, weight: f64, strategy: &[f64], sr: &mut u64) {
+    fn add_strategy(&self, at: Span, weight: f64, extra_weights: &[f64], strategy: &[f64], sr: &mut u64) {
         for (a, &p) in strategy.iter().enumerate().take(at.n) {
             let inc = weight * p;
             let u = xorshift_next_unit(sr);
             rmw(self.strategy_sum, at.base + a, |s| sr_add_with(s, inc, u));
+            for (&(_, sums), &w) in self.extra.iter().zip(extra_weights) {
+                if w > 0.0 {
+                    rmw(sums, at.base + a, |s| sr_add_with(s, w * p, u));
+                }
+            }
         }
     }
 
@@ -171,6 +180,8 @@ struct Ctx<'a, G: IndexedGame> {
     neg: f64,
     discount: bool,
     strategy_weight: f64,
+    /// The same for each extra average, in the table's order.
+    extra_weights: &'a [f64],
     /// Actions with regret below this are skipped this iteration; `-∞` on a
     /// full traversal.
     prune_below: f32,
@@ -247,7 +258,7 @@ fn traverse<G: IndexedGame>(
         }
         node_value
     } else {
-        ctx.table.add_strategy(at, ctx.strategy_weight, &strategy, sr);
+        ctx.table.add_strategy(at, ctx.strategy_weight, ctx.extra_weights, &strategy, sr);
         let a = sample_index(strategy[..num_actions].iter().copied(), xorshift_next_unit(rng));
         CursorGame::apply(game, cursor, a, acts[a]);
         let v_child = traverse(ctx, cursor, traverser, rng, sr, visited);
@@ -301,8 +312,9 @@ pub(super) fn run_atomic<G: IndexedGame + Sync>(
     );
     let layout = table.layout().clone();
     assert!(layout.max_width() <= MAX_ACTIONS, "table has an info set wider than {MAX_ACTIONS} actions");
+    let extra = table.extra_parts();
     let (regret, strategy_sum, baseline, slots) = table.atomic_parts();
-    let table = AtomicTable { regret, strategy_sum, baseline, slots, layout: &layout };
+    let table = AtomicTable { regret, strategy_sum, baseline, extra, slots, layout: &layout };
     let counter = AtomicU64::new(0);
     let visited_total = AtomicU64::new(0);
     let players = CursorGame::num_players(game);
@@ -312,6 +324,7 @@ pub(super) fn run_atomic<G: IndexedGame + Sync>(
             scope.spawn(|| {
                 let mut cursor = CursorGame::root(game);
                 let mut visited = 0u64;
+                let mut extra_weights = vec![0.0; table.extra.len()];
                 loop {
                     let i = counter.fetch_add(1, Ordering::Relaxed);
                     if i >= iters {
@@ -334,6 +347,9 @@ pub(super) fn run_atomic<G: IndexedGame + Sync>(
                         }
                         _ => f32::NEG_INFINITY,
                     };
+                    for (w, (averaging, _)) in extra_weights.iter_mut().zip(&table.extra) {
+                        *w = averaging.weight(t);
+                    }
                     let ctx = Ctx {
                         game,
                         table: &table,
@@ -342,6 +358,7 @@ pub(super) fn run_atomic<G: IndexedGame + Sync>(
                         neg,
                         discount: matches!(variant, Variant::Dcfr(_)),
                         strategy_weight,
+                        extra_weights: &extra_weights,
                         prune_below,
                     };
                     let mut rng = splitmix_stream(seed, t);

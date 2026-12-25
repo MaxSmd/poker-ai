@@ -11,7 +11,7 @@ use poker_ai::abstraction::bucket_map::BucketMap;
 use poker_ai::games::blueprint::{BlueprintHoldem, RaiseCaps};
 use poker_ai::play::policy::{write_dense_policy, write_policy};
 use poker_ai::solver::variant::Variant;
-use poker_ai::solver::dcfr::Discount;
+use poker_ai::solver::dcfr::{Averaging, Discount};
 use poker_ai::solver::mccfr::Mccfr;
 use poker_ai::solver::pruning::SampledPruning;
 
@@ -85,6 +85,29 @@ fn parse_prune(args: &[String]) -> Option<f64> {
     Some(threshold)
 }
 
+/// `--also-average=γ[@FROM],...`: averages kept beside the schedule's own.
+fn parse_averages(args: &[String]) -> Vec<Averaging> {
+    if args.iter().any(|a| a == "--also-average") {
+        refuse("--also-average needs a list, e.g. --also-average=1,0@1000000000");
+    }
+    let list: Option<String> = strict_flag(args, "also-average");
+    let averages: Vec<Averaging> = list
+        .iter()
+        .flat_map(|l| l.split(','))
+        .map(|a| a.parse().unwrap_or_else(|e: String| refuse(&format!("--also-average: {e}"))))
+        .collect();
+    // Two of a kind would be exported to one file.
+    if averages.iter().enumerate().any(|(i, a)| averages[..i].contains(a)) {
+        refuse("--also-average names an average twice");
+    }
+    averages
+}
+
+/// Where an extra average's strategy goes, beside `blueprint_holdem.bin`.
+fn average_file(a: Averaging) -> String {
+    format!("blueprint_holdem.avg-{}.bin", a.to_string().replace('@', "-from-"))
+}
+
 fn refuse(why: &str) -> ! {
     eprintln!("{why}");
     std::process::exit(2);
@@ -153,6 +176,11 @@ pub fn load_blueprint_game(dir: &Path, stack: u32, cap: RaiseCaps, verbose: bool
 ///                      on small exact games (`bench_discount prune`) and is
 ///                      unmeasured at 200 bb.  Not stored in the checkpoint,
 ///                      so repeat it with --resume
+///   --also-average=L   (with --soa, not --parallel) further averages of the same
+///                      run, comma-separated: G weighs iteration t by t^G, and
+///                      G@N counts only what comes after iteration N.  Each
+///                      costs 4 bytes per slot and is saved as
+///                      blueprint_holdem.avg-*.bin for `play --policy=`
 ///   --resume           continue from blueprint_holdem[_soa].ckpt
 ///   --chunk=N          iterations per progress line + checkpoint (default ~1%)
 ///   --data=DIR         artifact directory (default `data/`)
@@ -167,6 +195,9 @@ pub fn run_blueprint(args: &[String]) {
     }
     if parse_prune(args).is_some() {
         refuse("--prune needs --soa --atomic");
+    }
+    if !parse_averages(args).is_empty() {
+        refuse("--also-average needs --soa");
     }
     let nums: Vec<&String> = args[2..].iter().filter(|a| !a.starts_with("--")).collect();
     let iters: u64 = nums.first().and_then(|s| s.parse().ok()).unwrap_or(1_000_000);
@@ -293,6 +324,10 @@ pub fn run_blueprint_soa(args: &[String]) {
     if prune.is_some() && atomic_threads.is_none() {
         refuse("--prune needs --atomic");
     }
+    let averages = parse_averages(args);
+    if !averages.is_empty() && matches!(mode, SoaMode::Parallel(_)) {
+        refuse("--also-average works with --atomic or serial training, not --parallel");
+    }
 
     let dir = data_dir(args);
     std::fs::create_dir_all(&dir).expect("create data directory");
@@ -309,11 +344,17 @@ pub fn run_blueprint_soa(args: &[String]) {
         println!("Resuming from {} at iteration {}", ckpt_path.display(), s.iterations());
         warn_if_baseline_differs(baseline, s.uses_baseline());
         warn_if_discount_differs(discount, s.variant());
+        if s.extra_averages() != averages {
+            // Not a note: an average cannot be started in the middle of a run,
+            // and one dropped from the flags would still cost its memory.
+            let kept: Vec<String> = s.extra_averages().iter().map(|a| a.to_string()).collect();
+            refuse(&format!("the checkpoint keeps the averages [{}]: resume with the same --also-average", kept.join(",")));
+        }
         s
     } else {
         let game = load_blueprint_game(&dir, stack, cap, true).with_indexing();
         let discount = discount.unwrap_or(Discount::RECOMMENDED);
-        let s = SoaMccfr::with_seed(game, Variant::Dcfr(discount), seed);
+        let s = SoaMccfr::with_seed(game, Variant::Dcfr(discount), seed).with_extra_averages(&averages);
         if baseline {
             s.with_baseline()
         } else {
@@ -329,10 +370,11 @@ pub fn run_blueprint_soa(args: &[String]) {
     };
     // From the solver, not the flags: a resumed run keeps the checkpoint's.
     let feat = format!(
-        "{}+cap={cap}+soa+{}{}",
+        "{}+cap={cap}+soa+{}{}{}",
         solver_label(solver.variant(), solver.uses_baseline()),
         mode.label(),
-        prune.map(|t| format!("+prune({t}bb)")).unwrap_or_default()
+        prune.map(|t| format!("+prune({t}bb)")).unwrap_or_default(),
+        averages.iter().map(|a| format!("+avg({a})")).collect::<String>()
     );
     println!(
         "Training heads-up NLHE blueprint (SoA store): {iters} iters, {stack_bb}bb stacks, seed {seed} [{feat}]"
@@ -374,5 +416,11 @@ pub fn run_blueprint_soa(args: &[String]) {
     let n = write_dense_policy(&path, solver.layout(), |at, out| solver.average_strategy_into(at, out))
         .expect("write strategy");
     println!("Saved {n} info sets -> {} (dense policy, {} slots)", path.display(), solver.layout().total_slots());
+    for (which, &a) in averages.iter().enumerate() {
+        let path = dir.join(average_file(a));
+        let n = write_dense_policy(&path, solver.layout(), |at, out| solver.extra_average_strategy_into(which, at, out))
+            .expect("write strategy");
+        println!("Saved {n} info sets -> {} (average {a})", path.display());
+    }
 }
 

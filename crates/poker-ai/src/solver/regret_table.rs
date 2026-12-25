@@ -32,6 +32,7 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
+use super::dcfr::Averaging;
 use super::variant::Variant;
 use super::MAX_ACTIONS;
 use crate::games::{Layout, Span};
@@ -159,6 +160,30 @@ pub struct RegretTable {
     /// Where each info set's slots are, run-length encoded: a few megabytes
     /// (see [`Layout`]).
     layout: Layout,
+    /// Averages accumulated beside `strategy_sum`, each as large as it.  Not
+    /// part of the table's own serialization: a checkpoint appends them, so a
+    /// run without any writes the format it always did.
+    #[serde(skip)]
+    pub(crate) extra: Vec<ExtraSum>,
+}
+
+/// One extra average: its weights and its strategy sum.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ExtraSum {
+    pub(crate) averaging: Averaging,
+    pub(crate) sum: Vec<f32>,
+}
+
+/// The distribution a row of strategy sums stands for (uniform if empty).
+fn normalized_into(sums: &[f32], out: &mut Vec<f64>) {
+    let n = sums.len();
+    out.clear();
+    let total: f64 = sums.iter().map(|&x| x as f64).sum();
+    if total > 0.0 {
+        out.extend(sums.iter().map(|&x| x as f64 / total));
+    } else {
+        out.extend(std::iter::repeat_n(1.0 / n as f64, n));
+    }
 }
 
 impl RegretTable {
@@ -166,7 +191,7 @@ impl RegretTable {
     /// [`enable_baseline`](RegretStore::enable_baseline)).
     pub fn new(layout: Layout) -> Self {
         let total = layout.total_slots();
-        let mut table = Self { regret: vec![0.0; total], strategy_sum: vec![0.0; total], baseline: Vec::new(), layout };
+        let mut table = Self { regret: vec![0.0; total], strategy_sum: vec![0.0; total], baseline: Vec::new(), layout, extra: Vec::new() };
         table.advise_huge_pages();
         table
     }
@@ -177,6 +202,27 @@ impl RegretTable {
         advise_huge_pages(&mut self.regret);
         advise_huge_pages(&mut self.strategy_sum);
         advise_huge_pages(&mut self.baseline);
+        for e in &mut self.extra {
+            advise_huge_pages(&mut e.sum);
+        }
+    }
+
+    /// Accumulate `averaging` too, from here on.
+    pub(crate) fn add_average(&mut self, averaging: Averaging) {
+        self.extra.push(ExtraSum { averaging, sum: vec![0.0; self.regret.len()] });
+        self.advise_huge_pages();
+    }
+
+    /// Extra average number `which` at `at`, or the main one where it has no
+    /// mass: a delayed average knows nothing of an info set last reached
+    /// before it started.
+    pub(crate) fn extra_average_into(&self, which: usize, at: Span, out: &mut Vec<f64>) {
+        let row = &self.extra[which].sum[at.range()];
+        if row.iter().any(|&x| x != 0.0) {
+            normalized_into(row, out);
+        } else {
+            self.average_into(at, out);
+        }
     }
 
     /// A zeroed table for `capacity` info sets, `actions(i)` actions each.
@@ -193,7 +239,7 @@ impl RegretTable {
         baseline: Vec<f32>,
         layout: Layout,
     ) -> io::Result<Self> {
-        let table = Self { regret, strategy_sum, baseline, layout };
+        let table = Self { regret, strategy_sum, baseline, layout, extra: Vec::new() };
         table.validate().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         Ok(table)
     }
@@ -211,6 +257,9 @@ impl RegretTable {
         }
         if !self.baseline.is_empty() && self.baseline.len() != total {
             return Err(format!("baseline holds {} slots but the layout has {total}", self.baseline.len()));
+        }
+        if let Some(e) = self.extra.iter().find(|e| e.sum.len() != total) {
+            return Err(format!("average {} holds {} slots but the layout has {total}", e.averaging, e.sum.len()));
         }
         if self.layout.max_width() > MAX_ACTIONS {
             return Err(format!("an info set is wider than {MAX_ACTIONS} actions"));
@@ -241,8 +290,9 @@ impl RegretTable {
 
     /// Per-info-set memory footprint in bytes (the accumulators actually held).
     pub fn bytes_per_info_set(&self) -> usize {
-        // regret + strategy-sum, both f32, plus the baseline when resident.
-        let per_slot = 4 + 4 + if self.baseline.is_empty() { 0 } else { 4 };
+        // regret + strategy-sum, both f32, plus the baseline when resident and
+        // one more sum per extra average.
+        let per_slot = 4 + 4 + if self.baseline.is_empty() { 0 } else { 4 } + 4 * self.extra.len();
         let avg_actions = if self.capacity() == 0 { 0 } else { self.total_slots() / self.capacity() };
         per_slot * avg_actions
     }
@@ -290,8 +340,17 @@ impl RegretTable {
     /// whole training run, performs **every** access to these arrays through
     /// atomics, so no non-atomic aliases exist while threads race, and stays
     /// below the returned slot count.
+    ///
+    /// [`extra_parts`](Self::extra_parts) hands out the extra averages under
+    /// the same contract.
     pub(crate) fn atomic_parts(&mut self) -> (*mut f32, *mut f32, *mut f32, usize) {
         (self.regret.as_mut_ptr(), self.strategy_sum.as_mut_ptr(), self.baseline.as_mut_ptr(), self.regret.len())
+    }
+
+    /// The extra averages' weights and raw arrays, each as long as
+    /// [`atomic_parts`](Self::atomic_parts) says.
+    pub(crate) fn extra_parts(&mut self) -> Vec<(Averaging, *mut f32)> {
+        self.extra.iter_mut().map(|e| (e.averaging, e.sum.as_mut_ptr())).collect()
     }
 
     /// Regret-matched current strategy for the info set at `at`, written into
@@ -313,15 +372,7 @@ impl RegretTable {
 
     /// Average (deployable) strategy for the info set at `at`, written into `out`.
     pub fn average_into(&self, at: Span, out: &mut Vec<f64>) {
-        let s = &self.strategy_sum[at.range()];
-        let n = s.len();
-        out.clear();
-        let total: f64 = s.iter().map(|&x| x as f64).sum();
-        if total > 0.0 {
-            out.extend(s.iter().map(|&x| x as f64 / total));
-        } else {
-            out.extend(std::iter::repeat_n(1.0 / n as f64, n));
-        }
+        normalized_into(&self.strategy_sum[at.range()], out);
     }
 }
 
@@ -379,9 +430,15 @@ impl RegretStore for RegretTable {
             Variant::Vanilla => 1.0,
             Variant::Dcfr(d) => d.strategy_weight(t),
         };
-        let s = self.strategy_sum_mut(at);
-        for (sum, &p) in s.iter_mut().zip(strategy) {
-            sr_add(sum, weight * p, rng);
+        for (a, &p) in strategy.iter().enumerate().take(at.n) {
+            // One draw rounds every sum: each stays unbiased, and the main one
+            // comes out the same with or without extras.
+            let u = xorshift_next_unit(rng);
+            let slot = at.base + a;
+            self.strategy_sum[slot] = sr_add_with(self.strategy_sum[slot], weight * p, u);
+            for e in &mut self.extra {
+                e.sum[slot] = sr_add_with(e.sum[slot], e.averaging.weight(t) * p, u);
+            }
         }
     }
 

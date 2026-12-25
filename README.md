@@ -41,7 +41,7 @@ skips steps that are already done, and resumes after an interruption:
 
 ```bash
 cargo build --release
-./scripts/retrain.sh        # writes to data/bp_fine/
+WAIT_LOAD=0 ./scripts/retrain.sh        # writes to data/bp_menu/
 ```
 
 | Step | Command it runs | Time (32 threads) |
@@ -49,13 +49,13 @@ cargo build --release
 | 1. Group similar hands into buckets | `cluster` | 5–8 h |
 | 2. Train 10 billion iterations | `train blueprint` | 1.5–2 days |
 | 3. Print the preflop strategy | `play chart` | seconds |
-| 4. Play 10,000 hands against Slumbot | `play slumbot` | ~15 h |
+| 4. Measure each average the run kept | `play expl` | hours |
 
 To play the trained blueprint yourself, with flop and turn search:
 
 ```bash
 cargo run --release --bin play -- slumbot 10000 \
-    --data=data/bp_fine --cap=3,3,2,1 --search
+    --data=data/bp_menu --cap=3,3,2,1 --search
 ```
 
 **`--cap` must match the training run.** `play` assumes 3 when the flag is

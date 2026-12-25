@@ -12,10 +12,11 @@ use super::parallel::{record_baseline, record_strategy_delta, record_traverser_d
 use crate::util::rng::splitmix_stream;
 use super::BASELINE_RATE;
 use crate::games::{CursorGame, IndexedGame, Layout, Span};
+use crate::solver::dcfr::Averaging;
 use crate::solver::variant::Variant;
 use crate::solver::lean_table::LeanTable;
 use crate::solver::pruning::SampledPruning;
-use crate::solver::regret_table::{sr_add, RegretStore, RegretTable};
+use crate::solver::regret_table::{sr_add, ExtraSum, RegretStore, RegretTable};
 use crate::solver::MAX_ACTIONS;
 use crate::util::rng::{sample_index, xorshift_next_unit};
 
@@ -264,6 +265,33 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
         self
     }
 
+    /// Accumulate these averages beside the schedule's own (see [`Averaging`]):
+    /// four more bytes per slot each.  For [`train`](Self::train) and
+    /// [`train_atomic`](Self::train_atomic).
+    pub fn with_extra_averages(mut self, averages: &[Averaging]) -> Self {
+        assert_eq!(self.iterations, 0, "an average cannot start in the middle of a run");
+        for &a in averages {
+            self.table.add_average(a);
+        }
+        self
+    }
+
+    /// The averages kept beside the schedule's own.
+    pub fn extra_averages(&self) -> Vec<Averaging> {
+        self.table.extra.iter().map(|e| e.averaging).collect()
+    }
+
+    /// [`average_strategy_into`](Self::average_strategy_into) for extra average
+    /// number `which`, falling back to the main average at an info set reached
+    /// only before this one started.
+    pub fn extra_average_strategy_into(&self, which: usize, at: Span, out: &mut Vec<f64>) -> bool {
+        if !self.table.is_visited(at) {
+            return false;
+        }
+        self.table.extra_average_into(which, at, out);
+        true
+    }
+
     /// Lock-free atomic training over `threads` OS threads — the many-core
     /// path (see `super::atomic` for the design and what it trades away).
     /// Workers claim iteration numbers from a shared counter and CAS directly
@@ -299,6 +327,7 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
     where
         G: Sync,
     {
+        assert!(self.table.extra.is_empty(), "mini-batch training keeps only the schedule's own average");
         let batch = batch.max(1);
         let players = CursorGame::num_players(&self.game);
         let mut done = 0u64;
@@ -435,7 +464,7 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
     /// Write a resumable checkpoint (the flat table plus the small scalar config).
     pub fn save_checkpoint(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let view = SoaCheckpointRef {
-            magic: SOA_CKPT_MAGIC,
+            magic: if self.table.extra.is_empty() { SOA_CKPT_MAGIC } else { SOA_AVERAGES_MAGIC },
             variant: &self.variant,
             use_baseline: self.use_baseline,
             table: &self.table,
@@ -451,6 +480,9 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
         let tmp = path.with_extension("ckpt.tmp");
         let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
         bincode::serialize_into(&mut w, &view).map_err(io::Error::other)?;
+        if !self.table.extra.is_empty() {
+            bincode::serialize_into(&mut w, &self.table.extra).map_err(io::Error::other)?;
+        }
         std::io::Write::flush(&mut w)?;
         drop(w);
         std::fs::rename(&tmp, path)
@@ -469,8 +501,12 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
         // body — which is why the read structs omit the `magic` field the
         // write struct carries.
         let mut cp = match peek_magic(&mut r)? {
-            SOA_CKPT_MAGIC => {
-                let cp: SoaCheckpointBody = bincode::deserialize_from(r).map_err(io::Error::other)?;
+            magic @ (SOA_CKPT_MAGIC | SOA_AVERAGES_MAGIC) => {
+                let mut cp: SoaCheckpointBody = bincode::deserialize_from(&mut r).map_err(io::Error::other)?;
+                if magic == SOA_AVERAGES_MAGIC {
+                    let extra: Vec<ExtraSum> = bincode::deserialize_from(&mut r).map_err(io::Error::other)?;
+                    cp.table.extra = extra;
+                }
                 cp.table.validate().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 cp
             }
@@ -510,6 +546,10 @@ impl<G: IndexedGame> SoaMccfr<G, RegretTable> {
 /// `u32` of 0 or 1 — so every generation is unambiguously distinguishable and
 /// an interrupted server run can be migrated instead of orphaned.
 const SOA_CKPT_MAGIC: u64 = 0x3341_4F53_524B_4F50; // "POKRSOA3", little-endian
+
+/// The same layout followed by the extra averages, written only by a run that
+/// keeps some — so an older build refuses the file instead of dropping them.
+const SOA_AVERAGES_MAGIC: u64 = 0x3441_4F53_524B_4F50; // "POKRSOA4", little-endian
 
 /// Read the leading `u64` of a checkpoint.  A legacy file without a marker is
 /// reopened by the caller (checkpoints are large and streamed, so reopening
@@ -730,6 +770,68 @@ mod checkpoint_tests {
         assert_eq!(loaded.iterations(), s.iterations());
         assert_eq!(loaded.nodes_visited(), s.nodes_visited());
         assert_eq!(loaded.average_strategy_at(0), s.average_strategy_at(0));
+    }
+
+    /// Three averages in one atomic run (one thread, so reproducible).
+    fn with_averages(averages: &[&str]) -> SoaMccfr<PushFoldHoldem> {
+        let averages: Vec<Averaging> = averages.iter().map(|a| a.parse().unwrap()).collect();
+        let discount = Discount { alpha: 1.5, beta: 0.5, gamma: 2.0 };
+        SoaMccfr::with_seed(PushFoldHoldem::new(40, 2, 1, 0), Variant::Dcfr(discount), 5)
+            .with_extra_averages(&averages)
+    }
+
+    #[test]
+    fn extra_averages_match_runs_trained_for_them_and_leave_the_main_one_alone() {
+        const N: u64 = 20_000;
+        let mut plain = with_averages(&[]);
+        plain.train_atomic(N, 1);
+        let mut s = with_averages(&["2", "1", "0@5000"]);
+        s.train_atomic(N, 1);
+        assert_eq!(s.table.parts_for_test(), plain.table.parts_for_test(), "extras must not touch the run");
+        // An extra with the schedule's own weights is the main average.
+        assert_eq!(s.table.extra[0].sum, plain.table.parts_for_test().1);
+        // The linear one is what a run averaging linearly deploys: same
+        // regrets, hence same trajectories, other weights.
+        let linear = Variant::Dcfr(Discount { alpha: 1.5, beta: 0.5, gamma: 1.0 });
+        let mut direct = SoaMccfr::with_seed(PushFoldHoldem::new(40, 2, 1, 0), linear, 5);
+        direct.train_atomic(N, 1);
+        assert_eq!(s.table.extra[1].sum, direct.table.parts_for_test().1);
+        // Each opponent visit adds a mass of 1 to the plain mean, 15,000 of
+        // the 20,000 iterations count, and each deals the button one hand.
+        let mass: f64 = s.table.extra[2].sum.iter().map(|&x| x as f64).sum();
+        assert!((15_000.0..=30_000.0).contains(&mass), "mass {mass}");
+        // The serial path keeps them too.
+        let mut serial = with_averages(&["2"]);
+        serial.train(2_000);
+        assert_eq!(serial.table.extra[0].sum, serial.table.parts_for_test().1);
+    }
+
+    #[test]
+    fn extra_averages_survive_a_checkpoint() {
+        let mut s = with_averages(&["1", "0@3000"]);
+        s.train_atomic(5_000, 1);
+        let path = temp_path("averages");
+        s.save_checkpoint(&path).unwrap();
+        let mut loaded = SoaMccfr::load_checkpoint(&path, PushFoldHoldem::new(40, 2, 1, 0)).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(loaded.extra_averages(), s.extra_averages());
+        s.train_atomic(3_000, 1);
+        loaded.train_atomic(3_000, 1);
+        for (a, b) in loaded.table.extra.iter().zip(&s.table.extra) {
+            assert_eq!(a.sum, b.sum, "average {} resumes bit-identically", a.averaging);
+        }
+        assert_eq!(loaded.table.parts_for_test(), s.table.parts_for_test());
+    }
+
+    #[test]
+    fn a_delayed_average_falls_back_to_the_main_one_where_it_is_empty() {
+        let mut s = with_averages(&["0@1000000"]);
+        s.train_atomic(5_000, 1);
+        let at = s.layout().span(0);
+        let (mut main, mut late) = (Vec::new(), Vec::new());
+        assert!(s.average_strategy_into(at, &mut main));
+        assert!(s.extra_average_strategy_into(0, at, &mut late));
+        assert_eq!(main, late);
     }
 
     #[test]

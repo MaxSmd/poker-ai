@@ -1,54 +1,56 @@
 #!/usr/bin/env bash
 #
-# Retrain the blueprint finer and longer, then play it.
+# Train a blueprint and measure the averages it kept.
 #
 #   tmux new-session -d -s retrain '~/poker-ai/scripts/retrain.sh; exec bash'
 #
-# Why: the cap-3,3,2,1 blueprint (data/bp_3321, −7.3 ± 28.1 bb/100 against
-# Slumbot) closed the 4-bet gap, but the leaks left in its hand log — the BB
-# over-folding to 2bb opens, the passive turn lead, the flop c-bet — sit in
-# the blueprint itself, and nothing in it is hand-coded to fix them.  So this
-# run spends the budget on getting the blueprint closer to equilibrium:
+# Two changes against data/bp_fine, in one run:
 #
-#   * finer cards  12000/12000/1200 buckets (1.5× bp_3321's), so hands that
-#                  play differently stop sharing a strategy;
-#   * longer       10B iterations (2× bp_3321's; ~11 per info set vs ~8);
-#   * no baseline  8 instead of 12 bytes per slot, which is what pays for the
-#                  finer buckets: 19.45 GB, the same as bp_3321 (memory_estimate);
-#   * β = 0.5      DCFR 1.5,0.5,2, which bench_discount found slower to start
-#                  and then far ahead — its crossover is near ~10 iterations
-#                  per info set, which is about where this run ends.
+#   * thinner menu   Slumbot's half-pot flop bet and 6 bb 3-bet are on it, and
+#                    fewer raise sizes make the table 8.9 GB instead of 19.5
+#                    (docs/action-abstraction.md).  A blueprint only fits the
+#                    code it was trained with, so bp_fine needs the old build.
+#   * three averages the deployed strategy is a weighted mean over the run.  The
+#                    schedule weighs iteration t by t^2; AVERAGES are kept beside
+#                    it (4 more bytes per slot each), because on small games a
+#                    flatter one is far better where hands are rarely visited
+#                    (docs/options.md).  Training is identical for all of them,
+#                    so step 4 compares only the averaging.
 #
-# Same caps as bp_3321, so the betting tree is unchanged.  Everything goes to
-# its own directory; nothing else in data/ is touched.  Each step is skipped
-# if its output exists, and training resumes from its checkpoint, so
-# re-running after an interruption continues where it stopped.  The
-# checkpoint is kept (KEEP_CKPT=1), so training can be extended later by
-# re-running with a larger ITERS: $DIR/trained_iters records how far the
-# blueprint got, and extending it first moves the old chart, hand log and
-# match log aside (suffixed with that count), so all three are redone
-# against the longer-trained blueprint.
+# Each step is skipped if its output exists, and training resumes from its
+# checkpoint, so re-running after an interruption continues where it stopped.
+# Re-running with a larger ITERS extends the run.
 #
-#   1. cluster  buckets, OCHS river                       ~5-8 h
-#   2. train    10B iterations, 32 threads                ~1.5-2 days
-#   3. chart    preflop strategy → $DIR/chart.txt         seconds
-#   4. match    10k hands against Slumbot, logged         ~15 h
+#   1. buckets  linked from BUCKETS_FROM, or built with `cluster`  (5-8 h)
+#   2. train    ITERS iterations, once the machine has room        (1-2 days)
+#   3. chart    preflop strategy -> $DIR/chart.txt                 (seconds)
+#   4. expl     each average's exploitability on the same flops    (hours)
+#   5. match    MATCH_HANDS hands against Slumbot, off by default: never run
+#               one beside another match
 #
-# Check $DIR/chart.txt as soon as it appears: the BB's response to the 2bb
-# open should fold far less than bp_3321's 23% (Slumbot folds 6%).
+# WAIT_LOAD: training starts once the load average has been below this for three
+# checks, five minutes apart.  0 starts at once.
 #
-# Result: $DIR/summary.txt (match result + spot report).
+# Result: $DIR/summary.txt.  Rule, fixed beforehand: another average replaces
+# t^2 only if it is at least 10% less exploitable under BOTH seeds; then
+# confirm it with `play duel` before a match.
 set -u
 
 cd "$(dirname "$0")/.." || exit 1
-DIR=${DIR:-data/bp_fine}
+DIR=${DIR:-data/bp_menu}
 CAPS=${CAPS:-3,3,2,1}
 BUCKETS=${BUCKETS:-"12000 12000 1200"}
+BUCKETS_FROM=${BUCKETS_FROM:-data/bp_fine}
 ITERS=${ITERS:-10000000000}
+AVERAGES=${AVERAGES:-1,0@1000000000}
 TRAIN_FLAGS=${TRAIN_FLAGS:-"--no-baseline --discount=1.5,0.5,2"}
-KEEP_CKPT=${KEEP_CKPT:-1}
+CHUNK=${CHUNK:-200000000}
 THREADS=${THREADS:-32}
-BIN=./target/release
+WAIT_LOAD=${WAIT_LOAD:-70}
+FREE_GB=${FREE_GB:-45}
+EXPL_FLOPS=${EXPL_FLOPS:-32}
+MATCH_HANDS=${MATCH_HANDS:-0}
+BIN=${BIN:-./target/release}
 
 for b in cluster train play; do
     [ -x "$BIN/$b" ] || { echo "missing $BIN/$b — run: cargo build --release"; exit 1; }
@@ -56,7 +58,16 @@ done
 mkdir -p "$DIR" || exit 1
 step() { printf '=== %s  %s\n' "$(date '+%m-%d %H:%M')" "$*"; }
 
-if [ ! -f "$DIR/river_buckets.bin" ]; then
+have_buckets() { [ -f "$1/flop_buckets.bin" ] && [ -f "$1/turn_buckets.bin" ] && [ -f "$1/river_buckets.bin" ]; }
+
+# All three or none, so `cluster` never finds a link to write through.
+if ! have_buckets "$DIR" && have_buckets "$BUCKETS_FROM"; then
+    step "using the buckets of $BUCKETS_FROM"
+    for street in flop turn river; do
+        ln -s "$(realpath "$BUCKETS_FROM/${street}_buckets.bin")" "$DIR/" || exit 1
+    done
+fi
+if ! have_buckets "$DIR"; then
     step "cluster $BUCKETS -> $DIR"
     # shellcheck disable=SC2086  # BUCKETS is a word list
     POKER_AI_CLUSTER_MEM_GB=8 POKER_AI_RIVER_OCHS=1 RAYON_NUM_THREADS=$THREADS \
@@ -64,37 +75,47 @@ if [ ! -f "$DIR/river_buckets.bin" ]; then
         || { step "cluster FAILED — see $DIR/cluster.log"; exit 1; }
 fi
 
-# How many iterations the current blueprint has.  A directory trained
-# before trained_iters existed falls back to the last finished run's header.
-CKPT="$DIR/blueprint_holdem_soa.ckpt"
-if [ -f "$DIR/trained_iters" ]; then
-    DONE=$(cat "$DIR/trained_iters")
-elif [ -f "$DIR/blueprint_holdem.bin" ]; then
-    DONE=$(grep -oE 'SoA store\): [0-9]+ iters' "$DIR/train.log" 2>/dev/null \
-        | tail -1 | grep -oE '[0-9]+')
-    DONE=${DONE:-0}
-else
-    DONE=0
-fi
+# Wait until the 1-minute load is below WAIT_LOAD three times in a row.
+wait_for_room() {
+    [ "$WAIT_LOAD" -gt 0 ] || return 0
+    local calm=0 load
+    step "waiting for a load below $WAIT_LOAD"
+    while :; do
+        load=$(cut -d. -f1 /proc/loadavg)
+        if [ "$load" -lt "$WAIT_LOAD" ]; then calm=$((calm + 1)); else calm=0; fi
+        [ "$calm" -lt 3 ] || return 0
+        sleep 300
+    done
+}
 
-if [ ! -f "$DIR/blueprint_holdem.bin" ] || [ "$DONE" -lt "$ITERS" ]; then
-    if [ "$DONE" -gt 0 ]; then
-        # Extending: without the checkpoint `--resume` would silently start
-        # over from iteration 0 and overwrite the blueprint.
-        [ -f "$CKPT" ] || { step "cannot extend $DONE -> $ITERS: $CKPT was deleted"; exit 1; }
-        for f in chart.txt hands_10k.jsonl slumbot_10k.log; do
-            [ -f "$DIR/$f" ] && mv "$DIR/$f" "$DIR/${f%.*}.$DONE.${f##*.}"
-        done
+CKPT="$DIR/blueprint_holdem_soa.ckpt"
+DONE=$(cat "$DIR/trained_iters" 2>/dev/null || echo 0)
+if [ "$DONE" -lt "$ITERS" ]; then
+    # Without the checkpoint `--resume` would silently start over from
+    # iteration 0 and overwrite the blueprint.
+    if [ "$DONE" -gt 0 ] && [ ! -f "$CKPT" ]; then
+        step "cannot extend $DONE -> $ITERS: $CKPT was deleted"
+        exit 1
     fi
-    step "train $ITERS iterations, caps $CAPS, $TRAIN_FLAGS"
+    wait_for_room
+    # Two checkpoints exist while one is being written.
+    free=$(df -Pk "$DIR" | awk 'NR == 2 { print int($4 / 1000000) }')
+    [ "$free" -ge "$FREE_GB" ] || { step "only $free GB free under $DIR, need $FREE_GB"; exit 1; }
+    step "train $ITERS iterations, caps $CAPS, $TRAIN_FLAGS, averages $AVERAGES"
     # shellcheck disable=SC2086  # TRAIN_FLAGS is a word list
     nice -n 19 "$BIN/train" blueprint "$ITERS" 200 1 --cap="$CAPS" --soa --atomic="$THREADS" \
-        $TRAIN_FLAGS --chunk=50000000 --resume --data="$DIR" >> "$DIR/train.log" 2>&1 \
+        $TRAIN_FLAGS --also-average="$AVERAGES" --chunk="$CHUNK" --resume --data="$DIR" \
+        >> "$DIR/train.log" 2>&1 \
         || { step "train FAILED — see $DIR/train.log"; exit 1; }
-    echo "$ITERS" > "$DIR/trained_iters"; DONE=$ITERS
-    # The checkpoint is as large as the table and only needed to resume or
-    # to extend the run.
-    [ "$KEEP_CKPT" = 1 ] || rm -f "$CKPT"
+    # Results of a shorter run are not results of this one.
+    if [ "$DONE" -gt 0 ]; then
+        mkdir -p "$DIR/at_$DONE"
+        for f in "$DIR"/chart.txt "$DIR"/expl_*.txt "$DIR"/hands.jsonl "$DIR"/slumbot.log; do
+            [ ! -f "$f" ] || mv "$f" "$DIR/at_$DONE/"
+        done
+    fi
+    echo "$ITERS" > "$DIR/trained_iters"
+    DONE=$ITERS
 fi
 
 if [ ! -f "$DIR/chart.txt" ]; then
@@ -105,19 +126,41 @@ if [ ! -f "$DIR/chart.txt" ]; then
         || { step "chart FAILED — see $DIR/chart.tmp"; exit 1; }
 fi
 
-if [ ! -f "$DIR/hands_10k.jsonl" ] || [ "$(wc -l < "$DIR/hands_10k.jsonl")" -lt 10000 ]; then
-    step "slumbot 10000 hands"
-    nice -n 19 "$BIN/play" slumbot 10000 --cap="$CAPS" --data="$DIR" \
-        --log-hands="$DIR/hands_10k.jsonl" > "$DIR/slumbot_10k.log" 2>&1 \
-        || { step "match FAILED — see $DIR/slumbot_10k.log"; exit 1; }
+# Same flops, samples and seed for every average, so the differences are paired.
+for seed in 1 2; do
+    for policy in "$DIR"/blueprint_holdem.bin "$DIR"/blueprint_holdem.avg-*.bin; do
+        [ -f "$policy" ] || continue
+        name=$(basename "$policy" .bin)
+        name=${name#blueprint_holdem}
+        name=${name#.}
+        out="$DIR/expl_${name:-main}_seed$seed"
+        [ ! -f "$out.txt" ] || continue
+        step "exploitability of ${name:-the main average}, seed $seed"
+        RAYON_NUM_THREADS=$THREADS nice -n 19 "$BIN/play" expl --cap="$CAPS" --data="$DIR" \
+            --policy="$policy" --flops="$EXPL_FLOPS" --seed="$seed" > "$out.tmp" 2> "$out.err" \
+            && mv "$out.tmp" "$out.txt" \
+            || { step "expl FAILED — see $out.err"; exit 1; }
+    done
+done
+
+if [ "$MATCH_HANDS" -gt 0 ] && [ ! -f "$DIR/slumbot.log" ]; then
+    step "slumbot $MATCH_HANDS hands"
+    nice -n 19 "$BIN/play" slumbot "$MATCH_HANDS" --search --cap="$CAPS" --data="$DIR" \
+        --log-hands="$DIR/hands.jsonl" > "$DIR/slumbot.tmp" 2>&1 \
+        && mv "$DIR/slumbot.tmp" "$DIR/slumbot.log" \
+        || { step "match FAILED — see $DIR/slumbot.tmp"; exit 1; }
 fi
 
 {
     echo "Blueprint caps $CAPS, buckets $BUCKETS, $DONE iterations, $TRAIN_FLAGS ($DIR)"
-    grep -E "info sets|Saved" "$DIR/train.log" | tail -2
+    grep -E "info sets|Saved" "$DIR/train.log" | tail -4
     echo
-    echo "Slumbot, 10k hands (bp_3321, same play config: luck-adjusted -7.3 ± 28.1 bb/100):"
-    grep -E "^Done:|^Blueprint lookups|^Abstraction tracking" "$DIR/slumbot_10k.log"
-    python3 scripts/spot_report.py "$DIR/hands_10k.jsonl"
+    echo "Exploitability (main is t^2; another average needs 10% less under both seeds):"
+    grep -H "Abstract-game exploitability" "$DIR"/expl_*_seed?.txt | sed "s|^$DIR/||"
+    if [ -f "$DIR/slumbot.log" ]; then
+        echo
+        grep -E "^Done:|^Blueprint lookups|^Abstraction tracking" "$DIR/slumbot.log"
+        python3 scripts/spot_report.py "$DIR/hands.jsonl"
+    fi
 } | tee "$DIR/summary.txt"
 step "done — $DIR/summary.txt"

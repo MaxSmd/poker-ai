@@ -62,12 +62,13 @@
 //!   cargo run --release --example bench_discount -- deep                # larger budgets, 12 and 20 bb
 //!   cargo run --release --example bench_discount -- baseline            # production schedule, with
 //!   cargo run --release --example bench_discount -- baseline no-baseline
+//!   cargo run --release --example bench_discount -- averages [leduc|12bb|20bb]  # one run, four averages
 //!   cargo run --release --example bench_discount -- prune [leduc|4bb|12bb]   # atomic pruning thresholds
 
 use std::collections::HashMap;
 
 use poker_ai::games::{CursorGame, Game, IndexedGame};
-use poker_ai::solver::dcfr::Discount;
+use poker_ai::solver::dcfr::{Averaging, Discount};
 use poker_ai::solver::mccfr::{Mccfr, SoaMccfr};
 use poker_ai::solver::pruning::SampledPruning;
 use poker_ai::solver::variant::Variant;
@@ -261,6 +262,50 @@ where
     }
 }
 
+/// Several averages of **one** run of the production trainer, in two regimes:
+/// the production discount, under which these small games forget early regret
+/// quickly, as the busy lines of a 200 bb run do; and `β = 2`, under which they
+/// never do, as its rarely visited info sets do not.
+fn averages<G: Game + Sync>(title: &str, mk: &dyn Fn() -> G, iters: u64, seeds: u64)
+where
+    G::State: Send,
+{
+    let extra = [
+        Averaging { gamma: 1.0, from: 0 },
+        Averaging { gamma: 0.0, from: iters / 10 },
+        Averaging { gamma: 0.0, from: 0 },
+    ];
+    println!("== {title}: averages of the same run, {iters} iters, mean of {seeds} seeds ==");
+    println!("{:>26}  {:>9} {:>9} {:>9} {:>9}", "", "t^2", "t", "last 90%", "uniform");
+    for (regime, beta) in [("forgets early regret", 0.5), ("never forgets it", 2.0)] {
+        let schedule = Variant::Dcfr(Discount { alpha: 1.5, beta, gamma: 2.0 });
+        let mut expl = vec![Vec::new(); extra.len() + 1];
+        for i in 0..seeds {
+            // Odd seeds: the solver sets the low bit, so 2 and 3 are one seed.
+            let mut s: SoaMccfr<Indexed<G>> =
+                SoaMccfr::with_seed(Indexed::new(mk()), schedule, 2 * i + 1).with_extra_averages(&extra);
+            s.train_atomic(iters, 1);
+            let sets = Indexed::new(mk()).sets;
+            for (which, out) in expl.iter_mut().enumerate() {
+                let row = |i: usize| {
+                    let mut p = Vec::new();
+                    let at = s.layout().span(i);
+                    let seen = match which {
+                        0 => s.average_strategy_into(at, &mut p),
+                        w => s.extra_average_strategy_into(w - 1, at, &mut p),
+                    };
+                    if seen { p } else { s.average_strategy_at(i) }
+                };
+                let strategy = sets.iter().enumerate().map(|(i, &(key, _))| (key, row(i))).collect();
+                out.push(exploitability(&mk(), &strategy));
+            }
+        }
+        let cells: Vec<String> = expl.iter().map(|e| format!("{:>9.5}", mean(e))).collect();
+        println!("{regime:>26}  {}", cells.join(" "));
+    }
+    println!();
+}
+
 fn mean(xs: &[f64]) -> f64 {
     xs.iter().sum::<f64>() / xs.len() as f64
 }
@@ -302,6 +347,19 @@ fn main() {
         }
         if all || arg("12bb") {
             prune_sweep("curated NLHE, 12 bb", &|| curated(12), 400_000, 6);
+        }
+        return;
+    }
+    if arg("averages") {
+        let all = !["leduc", "12bb", "20bb"].iter().any(|g| arg(g));
+        if all || arg("leduc") {
+            averages("Leduc, chips", &|| Leduc, 400_000, 3);
+        }
+        if all || arg("12bb") {
+            averages("curated NLHE, 12 bb", &|| curated(12), 400_000, 3);
+        }
+        if all || arg("20bb") {
+            averages("curated NLHE, 20 bb", &|| curated(20), 400_000, 3);
         }
         return;
     }

@@ -46,7 +46,7 @@ whether a run fits. [memory-budget.md](memory-budget.md) explains the columns.
 ```bash
 # Production: every board, on a server
 POKER_AI_CLUSTER_MEM_GB=8 POKER_AI_RIVER_OCHS=1 \
-    ./target/release/cluster 0 1 12000 12000 1200 --data=data/bp_fine
+    ./target/release/cluster 0 1 12000 12000 1200 --data=data/bp_menu
 
 # Laptop: 300 boards per street, enough to try the pipeline without --soa
 ./target/release/cluster 300 1
@@ -66,7 +66,7 @@ turn, which needs 2.8 GB.
 ```bash
 ./target/release/train blueprint 10000000000 200 1 --cap=3,3,2,1 \
     --soa --atomic=32 --no-baseline --discount=1.5,0.5,2 \
-    --chunk=50000000 --resume --data=data/bp_fine
+    --also-average=1,0@1000000000 --chunk=200000000 --resume --data=data/bp_menu
 ```
 
 ```
@@ -81,6 +81,7 @@ train blueprint [iterations] [stack_bb] [seed] [flags]     defaults: 1000000 20 
 | `--parallel[=BATCH]` | reproducible parallel training; stops gaining at about 7 cores |
 | `--no-baseline` | drop the variance-reduction baseline: a third less table, ~20% more nodes per second |
 | `--discount=A,B,G` | DCFR schedule (default `1.5,0,2`; production uses `1.5,0.5,2`) |
+| `--also-average=G[@N],...` | with `--soa`, not `--parallel`: keep further averages of the same run, weighing iteration t by t^G and counting only what comes after iteration N. 4 bytes per slot each, saved as `blueprint_holdem.avg-*.bin` for `play --policy=`. [Why](options.md#which-average-to-play) |
 | `--resume` | continue from the checkpoint in `--data`, if there is one |
 | `--chunk=N` | iterations between progress lines and checkpoints (default 1% of the run) |
 | `--prune=BB` | experimental, with `--soa --atomic` and β > 0. [Leave it off](options.md#3-training-refinements) |
@@ -98,7 +99,7 @@ estimates are meaningless on a tree this size. Measure the result with
 ### 4. Look at the result: `play chart`
 
 ```bash
-./target/release/play chart --cap=3,3,2,1 --data=data/bp_fine
+./target/release/play chart --cap=3,3,2,1 --data=data/bp_menu
 ```
 
 Prints the preflop strategy as 13×13 grids: the small blind's opens and the big
@@ -121,8 +122,8 @@ N chunks, default 10). `--rbp` does nothing at the default discount and says so.
 ## Playing
 
 ```bash
-./target/release/play slumbot 10000 --data=data/bp_fine --cap=3,3,2,1 --search \
-    --log-hands=data/bp_fine/hands.jsonl
+./target/release/play slumbot 10000 --data=data/bp_menu --cap=3,3,2,1 --search \
+    --log-hands=data/bp_menu/hands.jsonl
 ```
 
 Progress lines show the raw and the luck-adjusted result with a 95% confidence
@@ -264,7 +265,7 @@ configured by environment variables, such as `THREADS=16 ./scripts/duel.sh`.
 
 | Script | Purpose |
 |---|---|
-| `retrain.sh` | the whole training pipeline, then a 10,000-hand match |
+| `retrain.sh` | the whole training pipeline, then the exploitability of each average. `MATCH_HANDS=10000` adds a match |
 | `duel.sh` | `play duel` plus a spot report |
 | `river_check.sh` | tests the river solve against logged spots and an exact best response |
 | `overnight_evals.sh` | a sweep of `lbr` and `expl` ablations. Set up for a cap-2 blueprint in `data/` |

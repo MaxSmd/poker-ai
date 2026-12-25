@@ -55,6 +55,57 @@ impl Discount {
     }
 }
 
+/// An average strategy kept **beside** the schedule's own one: iteration `t`
+/// weighs `t^gamma`, and nothing up to and including iteration `from` counts.
+///
+/// The average never feeds back into training, so one run can accumulate
+/// several and compare them on the same trajectories.  Why that is worth
+/// doing: the sampled trainers discount a regret only when its info set is
+/// visited, so a rarely visited one forgets almost nothing, and which average
+/// suits it is not the one that suits a busy one (`bench_discount averages`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Averaging {
+    pub gamma: f64,
+    pub from: u64,
+}
+
+impl Averaging {
+    /// Weight of iteration `t`'s strategy in this average.
+    pub fn weight(&self, t: u64) -> f64 {
+        if t <= self.from {
+            0.0
+        } else {
+            (t as f64).powf(self.gamma)
+        }
+    }
+}
+
+/// Parsed from `"γ"` or `"γ@FROM"`: `"1"` is the linear average, `"0@1000"` the
+/// plain mean of everything after iteration 1000.
+impl std::str::FromStr for Averaging {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let bad = || format!("average {s:?}: give γ or γ@FROM, e.g. 1 or 0@1000000000");
+        let (gamma, from) = s.split_once('@').unwrap_or((s, "0"));
+        let gamma: f64 = gamma.trim().parse().map_err(|_| bad())?;
+        let from: u64 = from.trim().parse().map_err(|_| bad())?;
+        if !gamma.is_finite() || gamma < 0.0 {
+            return Err(bad());
+        }
+        Ok(Averaging { gamma, from })
+    }
+}
+
+impl std::fmt::Display for Averaging {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.from {
+            0 => write!(f, "{}", self.gamma),
+            from => write!(f, "{}@{from}", self.gamma),
+        }
+    }
+}
+
 /// Parsed from `"α,β,γ"`, e.g. `"1.5,0.5,2"` (the trainer's `--discount`).
 impl std::str::FromStr for Discount {
     type Err = String;
@@ -81,7 +132,20 @@ impl std::fmt::Display for Discount {
 
 #[cfg(test)]
 mod parse_tests {
-    use super::Discount;
+    use super::{Averaging, Discount};
+
+    #[test]
+    fn averaging_parses_and_weighs() {
+        let late: Averaging = "0@1000".parse().unwrap();
+        assert_eq!((late.weight(1000), late.weight(1001)), (0.0, 1.0));
+        assert_eq!(late.to_string(), "0@1000");
+        let linear: Averaging = "1".parse().unwrap();
+        assert_eq!((linear.weight(1), linear.weight(7)), (1.0, 7.0));
+        assert_eq!(linear.to_string(), "1");
+        for bad in ["", "x", "-1", "1@", "0@-5", "0@1e9"] {
+            assert!(bad.parse::<Averaging>().is_err(), "{bad} should not parse");
+        }
+    }
 
     #[test]
     fn discount_parses_three_numbers_and_prints_back() {

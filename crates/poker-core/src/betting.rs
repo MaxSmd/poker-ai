@@ -2,13 +2,14 @@
 //!
 //! Abstract bet sizes per street (as fractions of pot):
 //!
-//! | Street  | Sizes (pot fractions)              |
-//! |---------|------------------------------------|
-//! | Preflop | 0.40 (a min-raise open), 1.0, 2.0  |
-//! | Flop    | 0.33, 0.67, 1.0                    |
-//! | Turn    | 0.50, 0.75, 1.0                    |
-//! | River   | 0.50, 0.75, 1.0, 1.5 (overbet)     |
-//! | Any     | all-in always available (caller)   |
+//! | Street     | Sizes (pot fractions)              |
+//! |------------|------------------------------------|
+//! | Preflop    | 0.40 (a min-raise open), 0.75, 2.0 |
+//! | Flop bet   | 0.33, 0.50, 1.0                    |
+//! | Flop raise | 0.50, 1.0                          |
+//! | Turn       | 0.50, 1.0                          |
+//! | River      | 0.50, 0.75, 1.0, 1.5 (overbet)     |
+//! | Any        | all-in always available (caller)   |
 //!
 //! All sizing arithmetic uses integer-only math (numerator/denominator pairs)
 //! to guarantee deterministic results across platforms.  No floating-point
@@ -16,13 +17,17 @@
 
 /// Pot fractions stored as `(numerator, denominator)` pairs for integer arithmetic.
 /// The fraction value is `numerator / denominator`.
-pub const FLOP_BET_FRACS: &[(u32, u32)] = &[(33, 100), (67, 100), (1, 1)];
-pub const TURN_BET_FRACS: &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1)];
+pub const FLOP_BET_FRACS: &[(u32, u32)] = &[(33, 100), (1, 2), (1, 1)];
+/// Raises on the flop get fewer sizes than bets: everything behind a flop raise
+/// is most of the tree and a small share of the hands.
+pub const FLOP_RAISE_FRACS: &[(u32, u32)] = &[(1, 2), (1, 1)];
+pub const TURN_BET_FRACS: &[(u32, u32)] = &[(1, 2), (1, 1)];
 pub const RIVER_BET_FRACS: &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1), (3, 2)];
 /// Preflop uses the same pot-fraction logic.  The smallest size is `(2, 5)`, so
 /// the smallest open is EXACTLY a min-raise (2 BB): a real min-open maps onto
-/// its own size instead of being rounded up to a larger one.
-pub const PREFLOP_BET_FRACS: &[(u32, u32)] = &[(2, 5), (1, 1), (2, 1)];
+/// its own size instead of being rounded up to a larger one.  Facing that open,
+/// `(3, 4)` is EXACTLY a 3-bet to 6 BB, the usual one.
+pub const PREFLOP_BET_FRACS: &[(u32, u32)] = &[(2, 5), (3, 4), (2, 1)];
 
 /// Compute abstract raise amounts (as total bet levels, not increments) for
 /// the current state.
@@ -46,6 +51,7 @@ pub fn abstract_raise_amounts(
 
     let fracs: &[(u32, u32)] = match street {
         0 => PREFLOP_BET_FRACS,
+        1 if current_bet > 0 => FLOP_RAISE_FRACS,
         1 => FLOP_BET_FRACS,
         2 => TURN_BET_FRACS,
         3 => RIVER_BET_FRACS,
@@ -144,13 +150,28 @@ mod tests {
     #[test]
     fn abstract_bet_maps_to_closest() {
         // pot = 100, current_bet = 0, min_raise = 2, street = flop (1)
-        // fractions: 33/100→33, 67/100→67, 1/1→100 chips
+        // fractions: 33/100→33, 1/2→50, 1/1→100 chips
         let a = abstract_bet_size(100, 0, 35, 2, 1);
-        // 35 is closer to 33 than to 67
+        // 35 is closer to 33 than to 50
         assert_eq!(a, 33);
         let b = abstract_bet_size(100, 0, 70, 2, 1);
-        // 70 is closer to 67 than to 100
-        assert_eq!(b, 67);
+        // 70 is closer to 50 than to 100
+        assert_eq!(b, 50);
+    }
+
+    #[test]
+    fn the_common_real_sizes_are_exactly_on_the_menu() {
+        let menu = |pot, bet, min_raise, street| {
+            let (a, n) = abstract_raise_amounts(pot, bet, min_raise, street);
+            a[..n].to_vec()
+        };
+        // Blinds 1/2.  Opens to 2, 3 and 6 BB; then, facing the 2 BB open,
+        // 3-bets to 4, 6 and 12 BB.
+        assert_eq!(menu(3, 2, 2, 0), [4, 6, 12]);
+        assert_eq!(menu(6, 4, 2, 0), [8, 12, 24]);
+        // A flop bet has a half-pot size; a flop raise only two sizes.
+        assert_eq!(menu(100, 0, 2, 1), [33, 50, 100]);
+        assert_eq!(menu(150, 50, 50, 1), [150, 250]);
     }
 
     #[test]

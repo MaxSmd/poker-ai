@@ -466,16 +466,16 @@ mod tests {
         let old = enumerate_tree(2, 20, RaiseCaps::uniform(2), usize::MAX, CapRule::Legacy);
         assert!(!old.truncated);
         let (old_info_sets, _) = table_size(&old.counts, [169, 500, 500, 800]);
-        assert_eq!(old_info_sets, 5_448_070);
+        assert_eq!(old_info_sets, 3_589_808);
 
         let m = enumerate_tree(2, 20, RaiseCaps::uniform(2), usize::MAX, CapRule::AllInAtCap);
         assert!(!m.truncated);
         let (info_sets, slots) = table_size(&m.counts, [169, 500, 500, 800]);
-        assert_eq!(info_sets, 5_893_436);
+        assert_eq!(info_sets, 3_896_512);
         assert!(info_sets > old_info_sets, "keeping all-in at the cap adds nodes");
-        // 2.5 slots/info-set at 12 B/slot ≈ 0.18 GB.
+        // 2.5 slots/info-set at 12 B/slot ≈ 0.12 GB.
         let bytes = f32_bytes(slots) as f64;
-        assert!((0.16e9..0.20e9).contains(&bytes), "got {}", fmt_bytes(bytes as u64));
+        assert!((0.10e9..0.13e9).contains(&bytes), "got {}", fmt_bytes(bytes as u64));
     }
 
     /// Per-street caps are exact per street: a cap only bounds decisions made
