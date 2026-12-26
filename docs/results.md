@@ -1,7 +1,16 @@
 # Results
 
 What has been measured, what it means, and what is still unknown. For how the
-system works see [architecture.md](architecture.md).
+system works see [architecture.md](architecture.md); for what the figures mean for each
+setting, [options.md](options.md).
+
+- [Against Slumbot](#against-slumbot)
+- [The safe river solve](#the-safe-river-solve)
+- [The first full blueprint](#the-first-full-blueprint-july-2026)
+- [Checks against known answers](#checks-against-known-answers)
+- [Findings](#findings)
+- [Limits](#limits)
+- [Detailed measurements](#detailed-measurements): search and re-solving
 
 **Units.** *bb/100* is big blinds won per 100 hands. *mbb/hand* is thousandths of a
 big blind per hand. ± is a 95% confidence interval. *Luck-adjusted* results remove
@@ -10,9 +19,9 @@ expected result.
 
 ## Against Slumbot
 
-200 bb, luck-adjusted, late 2026. All rows use the production blueprint
-(`data/bp_fine`: raise caps 3,3,2,1; 12000/12000/1200 buckets; DCFR 1.5, 0.5, 2; no
-baseline), after 10 or 20 billion training iterations.
+200 bb, luck-adjusted, late 2026. All rows use `data/bp_fine` (raise caps 3,3,2,1;
+12000/12000/1200 buckets; DCFR 1.5, 0.5, 2; no baseline; the
+[old bet menu](options.md#betting-tree)), after 10 or 20 billion training iterations.
 
 | Agent | Hands | bb/100 |
 |---|---|---|
@@ -104,11 +113,11 @@ small test games, not play against real opponents.
   that same retrain it folded about 21% in a sensible order, and its result in hands
   that ended before the flop went from about −30 to −11.0 ± 9.4 bb/100.
 - **The leaf model decides whether a cut-off solve is usable.** Letting the opponent
-  pick the river pot per hand folded 81% to turn leads. Letting both players continue
-  with versions of the blueprint does not have that problem.
-- **Safety mattered more than search.** The unsafe search beat its own blueprint in
-  local duels and lost clearly to Slumbot. It had learned to exploit an opponent that
-  plays like the blueprint.
+  pick the river pot per hand [folds far too much](#folding-to-a-turn-lead). Letting
+  both players continue with versions of the blueprint does not have that problem.
+- **Safety mattered more than search.** Without its gadget the search won +44 bb/100
+  against its own blueprint and lost −32 ± 21 against Slumbot. It had learned to exploit
+  an opponent that plays like the blueprint.
 - **Slumbot's size advantage is in bets, not cards.** By its published figures it has
   about 6 million betting sequences and 5.7 billion information sets. That is 11.6
   times the sequences of the first blueprint, with about the same number of buckets for
@@ -119,9 +128,112 @@ small test games, not play against real opponents.
 
 - Match noise is large: about ±22 bb/100 at 20,000 hands and ±10 at 100,000. Most
   single improvements are smaller.
-- Two known gaps in the bet menu: the flop has no half-pot size, and the production
-  blueprint allows one river raise.
+- `data/bp_fine` has two known gaps in its betting: no half-pot flop bet, which the
+  December 2026 menu adds, and only one river raise, which production still has.
 - In the first match the largest leak was the big blind once it saw a flop: −102.3 ±
   21.4 bb/100. That was before the finer blueprint and flop and turn search.
 - The bot does not adapt to its opponent.
 - Heads-up only.
+
+## Detailed measurements
+
+Raw numbers behind defaults that the code comments only summarise. Training
+measurements are in [options.md](options.md). Experiments that are a program of their
+own keep their tables in that program's header (`crates/poker-ai/examples/`).
+
+### Search
+
+- **One pair of hands per iteration**, an earlier version, lost −52 ± 31 bb/100 against
+  Slumbot. Each of the roughly 1000 hands in a range got one or two noisy rollouts, and
+  both players shoved 5–10% on every flop where the blueprint never does.
+- **Exact leaf values against rollouts.** A flop range that converges to 96% check
+  played 96% check after 57 iterations with exact values, and 50% with two rollouts per
+  leaf.
+- **Reading the opponent's replies with the blueprint** instead of the search's own
+  strategy lost −32 ± 21 bb/100. After searched lines, 44% of the hands Slumbot called
+  our river shoves with were weak, against 19% after blueprint lines.
+
+### Re-solving
+
+Timings are from `bench_resolve_cost` on a shared 128-core server: the minimum of five
+batches of 100 iterations.
+
+#### Work splitting (`POKER_AI_PAR_DEPTH`)
+
+Milliseconds per iteration, at 16 threads:
+
+| Tree depth split into tasks | River | Turn |
+|---|---|---|
+| 2 | 2.7 | 5.0 |
+| 3 | 1.4 | 4.2 |
+| **4** (default) | 1.2 | 3.5 |
+| 5 | 1.3 | 3.6 |
+| 6 | 1.3 | 3.6 |
+
+From depth 2 to 4, a 1500-iteration river decision drops from 4.0 s to 1.8 s.
+
+#### Threads (`POKER_AI_RESOLVE_THREADS`)
+
+Milliseconds per iteration, at depth 4:
+
+| Threads | River | Turn | Speed-up (river / turn) |
+|---|---|---|---|
+| 1 | 10.0 | 35.4 | |
+| 8 | 1.7 | 5.1 | 5.9× / 6.9× |
+| **16** (default) | 1.3 | 3.5 | 7.7× / 10.1× |
+| 32 | 1.0 | 2.5 | 10× / 14.2× |
+
+#### Boards sampled per iteration (`--runout-sample`)
+
+Seconds per decision at 500 iterations and 16 threads. The turn has only 48 boards, so
+from 64 up it is exact.
+
+| Boards | Turn | Flop |
+|---|---|---|
+| all | 2.1 | 24.6 |
+| 16 | 0.9 | 1.1 |
+| 32 | 1.4 | 1.6 |
+| **64** (default) | 1.9 | 2.1 |
+| 128 | 1.9 | 3.3 |
+| 256 | 1.8 | 6.1 |
+
+How far one iteration is from the exact value on a 48-board turn, as a share of the
+value scale (root mean square):
+
+| Boards | 4 | 8 | 12 | 16 | 24 | 48 |
+|---|---|---|---|---|---|---|
+| Error | 11.8% | 9.2% | 7.1% | 4.7% | 3.4% | 0% |
+
+#### Leaf continuations (`--continuations`)
+
+Exploitability of a turn re-solve, scored against an opponent who may use all four
+continuations:
+
+| Continuations in the solve | Exploitability |
+|---|---|
+| all four | 0.00037 bb |
+| 0, 1.5 | 1.13 bb |
+| 0, 3.0 | 1.72 bb |
+| one (check-down) | 1.37 bb |
+
+#### Folding to a turn lead
+
+792 logged spots where Slumbot leads the turn into our small blind:
+
+| Strategy | Folds |
+|---|---|
+| Slumbot itself | 43% |
+| Blueprint | 40% |
+| Re-solve, four continuations | 81% |
+| Re-solve, check-down only | 20% |
+
+Re-solving every flop with four continuations folded 66% of small-blind decisions
+facing a bet, where Slumbot folds 33–37%.
+
+#### Tried without gain
+
+- Visiting only the hands that can still be there, through an index list: 12.2 ms per
+  river iteration against 11.6 for visiting all 1326. The indexed reads prevent
+  vectorization.
+- Removing divisions and repeated multiplications from the strategy and regret loops:
+  no change on one thread, because those loops wait for memory.

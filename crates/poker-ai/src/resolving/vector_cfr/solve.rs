@@ -26,7 +26,7 @@ use crate::resolving::belief_state::NUM_COMBOS;
 /// Recursion depth below which sibling subtrees are traversed concurrently.
 ///
 /// The best of 2–6 on a 128-core box, and 2.2× faster than 2 on the river
-/// (`docs/measurements.md`).  Fewer levels starve the threads of tasks; more add
+/// (`docs/results.md`).  Fewer levels starve the threads of tasks; more add
 /// tasks without value.
 ///
 /// `POKER_AI_PAR_DEPTH` overrides it without a rebuild.  It only changes *where*
@@ -50,7 +50,7 @@ fn par_depth() -> usize {
 /// Worker threads for the resolve's **own** pool (see [`resolve_pool`]).
 ///
 /// 16 threads are ~8× faster than one on the river, and 32 only ~10×
-/// (`docs/measurements.md`): a poor trade on a shared machine, and this runs on
+/// (`docs/results.md`): a poor trade on a shared machine, and this runs on
 /// one.  `POKER_AI_RESOLVE_THREADS` overrides it.
 const DEFAULT_RESOLVE_THREADS: usize = 16;
 

@@ -3,41 +3,148 @@
 What each setting costs, what it buys, and why the default is what it is. For the
 flags themselves see [usage.md](usage.md).
 
-Figures come from this repository: the examples and tests named beside them, or
-matches in [summary.md](summary.md); more tables are in
-[measurements.md](measurements.md). Unless noted, they were taken on an M1 MacBook
-Air.
+Figures come from this repository: the examples and tests named beside them, or the
+matches and tables in [results.md](results.md). Unless noted, they were taken on an M1
+MacBook Air.
+
+- [Recommended settings](#recommended-settings)
+- [Trainers and tables](#trainers-and-tables)
+- [Memory](#memory)
+- [Buckets](#buckets)
+- [Betting tree](#betting-tree)
+- [Discount schedule](#discount-schedule)
+- [Training refinements](#training-refinements)
+- [Training speed](#training-speed)
+- [At the table](#at-the-table)
+- [Evaluation tools](#evaluation-tools)
 
 ## Recommended settings
 
 | Decision | Use | Because |
 |---|---|---|
 | Trainer | `--soa --atomic` | smallest table, and the only path that scales with cores |
-| Discount | `1.5,0.5,2` for long runs, the default `1.5,0,2` for short ones | [§2](#2-discount-schedule) |
+| Discount | `1.5,0.5,2` for long runs, the default `1.5,0,2` for short ones | [Discount schedule](#discount-schedule) |
 | Baseline | `--no-baseline` | a third less memory for no clear loss |
-| Buckets | many on flop and turn, few on the river | [abstraction.md](abstraction.md#how-many-buckets) |
+| Buckets | many on flop and turn, few on the river | [Buckets](#buckets) |
 | River feature | `POKER_AI_RIVER_OCHS=1` | better buckets at every count tested |
 | Raise caps | `3,3,2,1` | later streets cost the most memory, and the river is re-solved |
 | At the table | river re-solve, plus `--search` | best measured combination, though not proven |
 
 Before relying on a new solver feature, run it on Kuhn, Leduc and push/fold first.
 
-## 1. Solvers
+## Trainers and tables
 
-| Solver | Use it for | Limits |
-|---|---|---|
-| `SoaMccfr` (`--soa`) | blueprint training | needs a finite raise cap and bucket maps covering every board |
-| `Mccfr` (hash map, default) | partial abstractions, experiments | about 350 bytes per information set; no atomic training |
-| `LeanMccfr` (16-bit table) | when memory is the hard limit | Linear CFR only, serial only, not exposed as a flag |
-| `VectorCfr` (CFR⁺) | river re-solves | heads-up; a flop or turn has to be cut at the next card |
-| `vector_search` (Linear CFR) | flop and turn search | needs the blueprint's own game, and a trained blueprint |
-| `validation::…::Cfr`, `PredictiveSolver` | reference answers | walks the full tree; toy games only |
+| Trainer | Memory | Use it for | Limits |
+|---|---|---|---|
+| `SoaMccfr` (`--soa`) | 12 bytes per slot, 8 without the baseline | blueprint training | needs a finite raise cap and bucket maps covering every board |
+| `Mccfr` (hash map, default) | about 350 bytes per information set | partial abstractions, experiments; supports every refinement | no atomic training |
+| `LeanMccfr` (16-bit table) | 6 bytes per slot | when memory is the hard limit | Linear CFR only, serial only, not exposed as a flag |
 
-CFR⁺ is used for re-solves because it is far more accurate at an equal number of
-iterations: 0.0055 bb against 0.0294 bb for DCFR after 2,000 iterations on a small
-river.
+An *information set* is one bucket at one point in the betting; a *slot* is one action
+there.
 
-## 2. Discount schedule
+The 16-bit table matched the `f32` one on push/fold over 1M iterations. It needs Linear
+CFR: with β = 0 regrets stay small and 16-bit rounding error drowns them, while under
+Linear CFR they grow. A 16-bit floating-point table under DCFR was tried and rejected:
+convergence was about four times worse. Read the header of
+[`lean_table.rs`](../crates/poker-ai/src/solver/lean_table.rs) before trying again.
+
+## Memory
+
+**Ask the tool, not a formula.** [`memory_estimate`](usage.md#1-check-the-size-memory_estimate)
+counts the exact betting tree in under a second. An early version that estimated
+instead of counting was wrong by a factor of 400.
+
+Heads-up, 200 bb:
+
+| Bet menu | Raise caps | Buckets (flop/turn/river) | Info sets | Slots | Table | Table, `--no-baseline` | Strategy file |
+|---|---|---|---|---|---|---|---|
+| **today** | **3,3,2,1** | **12000/12000/1200** | 416M | 1.11B | 13.4 GB | **8.9 GB** | 2.2 GB |
+| old | 3,3,2,1 | 12000/12000/1200 (`bp_fine`) | 892M | 2.43B | 29.2 GB | 19.5 GB | 4.9 GB |
+| old | 3 | 12000/12000/1200 | 1.40B | 3.90B | 46.8 GB | 31.2 GB | 7.8 GB |
+| old | 3 | 1500/1500/3000 (defaults) | 1.44B | 3.95B | 47.4 GB | 31.6 GB | 7.9 GB |
+| old | 3 | 500/500/800 | 392M | 1.07B | 12.9 GB | 8.6 GB | 2.2 GB |
+
+The bold row is production, which also keeps two extra averages: 17.8 GB. "Old" is the
+bet menu used [until December 2026](#betting-tree). Training also loads 0.3 GB of bucket
+maps. The operating system hands out memory only when it is touched, so parts of the
+table that training never reaches cost nothing.
+
+**Training** stores up to four kinds of number per slot, each an `f32` (the arithmetic
+is done in `f64`): the regret, the average strategy, the baseline (unless
+`--no-baseline`), and each average named by `--also-average`. Nothing is stored per information set. They come in runs, one per
+point in the betting tree, so a small list of runs
+([`Layout`](../crates/poker-ai/src/games/layout.rs), a few megabytes) is enough to find
+any slot.
+
+The checkpoint is as large as the table, and the old one stays until the new one is
+written. Leave room for two on disk.
+
+**Playing** needs 2 bytes per slot: one `u16` probability, on disk and in memory. It is
+accurate to 0.000015, each decision still sums to exactly 1, and an action that was
+never played stays at exactly 0. Older strategies kept a key per information set and are
+about five times larger; `play compact`
+[converts them](usage.md#older-strategy-files).
+
+### Why the average strategy is rounded at random
+
+The sum behind the average strategy grows so large that, in `f32`, a new contribution
+is eventually smaller than the smallest step the number can take. Ordinary rounding
+then drops every later contribution. The average silently freezes after about 17
+million visits, which busy preflop decisions reach early in a long run.
+
+The trainer rounds up or down at random instead, with probabilities that make the
+result correct on average, so small contributions still add up. For a busy information
+set after 2 billion iterations, the sum is about 3e27, the smallest step there 2e20, and
+one contribution 4e18. Each is rounded up with probability 0.017, and the total ends up
+an estimated 0.04% off.
+
+This is safe because the sum is only ever added to, never read back into training. Doing
+the same to the *regrets* was tried in 16-bit form and made convergence about four times
+worse. [`regret_table.rs`](../crates/poker-ai/src/solver/regret_table.rs) has the full
+argument and the tests.
+
+## Buckets
+
+| | Flop | Turn | River |
+|---|---|---|---|
+| Production (`scripts/retrain.sh`) | 12000 | 12000 | 1200 |
+| Default of `cluster` and `memory_estimate` | 1500 | 1500 | 3000 |
+
+**Spend on the flop and turn.** The river holds most of the information sets, so it
+looks like the place for more buckets. The evidence points the other way: a retrain that
+tripled the flop and turn buckets and left the river alone was
+[3.85 times less exploitable](results.md#findings), though not all of that is due to
+buckets. Mistakes on early streets are reached more often and carry into every later
+one, and the river is re-solved at the table anyway.
+
+**Use OCHS on the river.** It gave better buckets at every count tested: 12% lower error
+at 8 buckets, 38% at 50 (`examples/bench_ochs.rs`). It is off by default because its
+cache is 8 times larger (3.9 GB).
+
+## Betting tree
+
+**Raise caps (`--cap`) are the largest lever on size.** With the production buckets, a
+cap of 3 everywhere needed 3.90 billion slots on the old menu, and 3,3,2,1 needed 2.43
+billion. A low river cap is cheap because the river is re-solved. It is not free: a
+blueprint with one river raise bets hands it should not, which misled the older river
+solve ([results.md](results.md#the-safe-river-solve)).
+
+**Every size on the menu multiplies through all later streets.** The
+[current menu](architecture.md#bet-sizes) was chosen like this:
+
+- **Flop raises get only two sizes.** What lies behind a flop raise was 71% of the table
+  and happened on 6% of flops. Elsewhere raises use the same fractions as bets.
+- **0.4 preflop is exactly a minimum raise.** It was 0.5 (2.5 bb) until July 2026; a
+  real minimum open now matches a menu size instead of being rounded up.
+- **Slumbot's commonest sizes are on the menu**: its first flop bet is half the pot 94%
+  of the time, and it 3-bets a 2 bb open to 6 bb every time.
+
+The menu changed in December 2026. Before that it was preflop 0.4, 1.0, 2.0; flop 0.33,
+0.67, 1.0; turn 0.5, 0.75, 1.0. `data/bp_fine` was trained on that one and needs a build
+from before the change. What the new menu gains against Slumbot is unmeasured.
+
+## Discount schedule
 
 `--discount=α,β,γ`. Early iterations are noisy, and this sets how fast they are
 forgotten. Measured by `examples/bench_discount.rs`, which prints the full table, on
@@ -77,20 +184,28 @@ A production run is a mix of both, and which average wins there is unmeasured.
 `--also-average=1,0@1000000000` therefore keeps two more beside t², and
 `scripts/retrain.sh` compares the three.
 
-Linear CFR is still required by the 16-bit table. With β = 0 regrets stay small, and
-16-bit rounding error drowns them; under Linear CFR they grow, and it does not.
-
-## 3. Training refinements
+## Training refinements
 
 | Option | Status | Evidence |
 |---|---|---|
 | Baseline (on unless `--no-baseline`) | off in production | makes sampled values less noisy (about 20% on Kuhn, 10% on Leduc), but at equal iterations exploitability changed only −6% to +11%, for a third of the table and about 20% of the speed. Unmeasured at 200 bb |
-| `--optimistic` | not recommended | helps the last iterate, but the average is what gets played, and on push/fold that got worse: 130.7 against 111.5 mbb/hand |
-| `--rbp` (push/fold only) | not recommended | saved 9% of the work on Kuhn. Does nothing at β = 0, and too shallow a threshold gives wrong strategies |
-| `--prune=BB` | not recommended | on 12 bb hold'em, a 300 bb threshold did 58% of the work but was 8 times more exploitable; at 1000 bb, 89% and 1.4 times. Unmeasured at 200 bb |
+| `--optimistic` (Farina et al. 2021), hash map only | not recommended | helps the last iterate, but the average is what gets played, and on push/fold that got worse: 130.7 against 111.5 mbb/hand |
+| `--rbp` (Brown & Sandholm 2015), push/fold only | not recommended | saved 9% of the work on Kuhn. Does nothing at β = 0, and too shallow a threshold gives wrong strategies |
+| `--prune=BB` (Pluribus style), atomic only | not recommended | skips work but costs accuracy, see below. Unmeasured at 200 bb |
 | `--resume` | always use it | a serial or batched run continues exactly as if never interrupted |
 
-## 4. Training speed
+`--prune` measured by `bench_discount -- prune`: equal iterations, β = 0.5, mean of 6
+seeds. Each cell is the share of nodes visited and the exploitability (chips for Leduc,
+bb for hold'em).
+
+| Threshold | Leduc | Hold'em, 4 bb | Hold'em, 12 bb |
+|---|---|---|---|
+| none | 100%, 0.0236 | 100%, 0.0182 | 100%, 0.0047 |
+| 3000 | 100%, 0.0243 | 100%, 0.0182 | 100%, 0.0078 |
+| 1000 | 97%, 0.0229 | 100%, 0.0182 | 89%, 0.0068 |
+| 300 | 87%, 0.0365 | 97%, 0.0189 | 58%, 0.0363 |
+
+## Training speed
 
 | Path | Repeatable? | Scaling |
 |---|---|---|
@@ -107,30 +222,7 @@ On four M1 cores it reaches 23.1M nodes/s with a table that fits in the cache an
 17.7M with a 340 MB one (`bench_train_paths`). Judge speed changes on the second,
 because the real table never fits.
 
-## 5. Betting tree
-
-| Option | Effect |
-|---|---|
-| `--cap` | the largest lever on size; sizes for the production buckets are in [memory-budget.md](memory-budget.md#reference-points) |
-| Bet menus in `betting.rs` | every size multiplies through all later streets |
-
-A low river cap is cheap because the river is re-solved. It is not free: a blueprint
-with one river raise bets hands it should not, which misled the older river solve
-([summary.md](summary.md#the-safe-river-solve)).
-
-## 6. Regret storage
-
-| Table | Bytes per slot | Notes |
-|---|---|---|
-| hash map | about 350 per information set | supports every refinement |
-| `RegretTable` (`--soa`) | 12, or 8 without the baseline | production |
-| `LeanTable` | 6 | matched the `f32` table on push/fold over 1M iterations |
-
-A 16-bit floating-point table under DCFR was tried and rejected: convergence was about
-four times worse. Read the header of
-[`lean_table.rs`](../crates/poker-ai/src/solver/lean_table.rs) before trying again.
-
-## 7. At the table
+## At the table
 
 ### River re-solve (on)
 
@@ -153,6 +245,9 @@ wrong range, 0.11 bb given away instead of 0.42.
 Part of that safety is a floor: at least 20% of each opponent hand always plays the
 solved game. Without it, a generous blueprint leaves our strategy untrained.
 
+The solver is CFR⁺ because it is far more accurate at an equal number of iterations:
+0.0055 bb against 0.0294 bb for DCFR after 2,000 iterations on a small river.
+
 ### Flop and turn: blueprint or search
 
 | Choice | For | Against |
@@ -169,9 +264,12 @@ blueprint. A single hand can still gain if the blueprint itself is exploitable.
 This runs when an opponent raise has no counterpart in the blueprint. It is not used
 elsewhere because [it folds too much](architecture.md#why-ordinary-flop-and-turn-spots-are-not-re-solved).
 
-- `--runout-sample=64` is what makes it fast enough on the flop: 2.1 s per decision
-  instead of 24.6 s with all 1176 boards. The turn has only 48, so it stays exact.
-- `--continuations` needs all four values. Two were about as exploitable as one.
+- `--runout-sample=64` is what makes it
+  [fast enough on the flop](results.md#boards-sampled-per-iteration---runout-sample):
+  2.1 s per decision instead of 24.6 s with all 1176 boards. The turn has only 48, so it
+  stays exact.
+- `--continuations` needs all four values.
+  [Two were about as exploitable as one.](results.md#leaf-continuations---continuations)
 - Solving the real river betting from a turn decision is far more accurate but takes
   798 s. It exists for tests and benchmarks (`ResolveConfig::full_river`).
 
@@ -183,9 +281,9 @@ elsewhere because [it folds too much](architecture.md#why-ordinary-flop-and-turn
 | `--river-cap` | 3 | lower is faster but misses raising wars |
 | `--iters` | 1500 | too few leaves the river solve unfinished |
 | `--opp-range-floor` | 0 | above 0, an unusual action narrows the opponent's range less |
-| `--threads`, `POKER_AI_RESOLVE_THREADS` | 16 | river solves gain 7.7× at 16 threads and 10× at 32; the default leaves room on a shared server |
+| `POKER_AI_RESOLVE_THREADS` | 16 | river solves gain 7.7× at 16 threads and [10× at 32](results.md#threads-poker_ai_resolve_threads); the default leaves room on a shared server |
 
-## 8. Evaluation tools
+## Evaluation tools
 
 | Tool | Measures | Watch out for |
 |---|---|---|
@@ -199,3 +297,7 @@ elsewhere because [it folds too much](architecture.md#why-ordinary-flop-and-turn
 
 Luck adjustment is always on in matches, duels and `lbr`. It is unbiased, and in the
 first 10,000-hand match it narrowed the interval by a factor of 1.2.
+
+In a duel, both hands of a pair restart the random numbers from the deal and the betting
+so far. With independent draws instead, the two results of a pair correlated at −0.22
+over 669 pairs, and 1300 hands gave ±70 bb/100: no better than unpaired hands.

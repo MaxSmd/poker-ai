@@ -1,8 +1,17 @@
 # Architecture
 
-How the system fits together. For why each setting has its value see
-[options.md](options.md), for results [summary.md](summary.md), and for commands
-[usage.md](usage.md).
+How the system works, from grouping hands to choosing a move. For why each setting
+has its value see [options.md](options.md), for results [results.md](results.md), and
+for commands [usage.md](usage.md).
+
+- [The idea in one page](#the-idea-in-one-page)
+- [Crates](#crates)
+- [Card abstraction](#card-abstraction)
+- [Bet sizes](#bet-sizes)
+- [Solvers](#solvers)
+- [How the bot decides a move](#how-the-bot-decides-a-move)
+- [Production and validation](#production-and-validation)
+- [Design decisions](#design-decisions)
 
 ## The idea in one page
 
@@ -25,9 +34,9 @@ smaller game offline, then solves small pieces of the real game while playing.
 The smaller game differs from the real one in two ways:
 
 - **Cards.** Hands that play alike share a *bucket* and one strategy
-  ([abstraction.md](abstraction.md)).
+  ([Card abstraction](#card-abstraction)).
 - **Bets.** Only a few bet sizes exist, and raises per street are capped
-  ([action-abstraction.md](action-abstraction.md)).
+  ([Bet sizes](#bet-sizes)).
 
 Solving at the table wins back some of what those two simplifications lose.
 
@@ -51,16 +60,124 @@ Solving at the table wins back some of what those two simplifications lose.
 | `play/` | the bot, bet translation, luck adjustment, the Slumbot client |
 | `validation/` | reference implementations, never shipped |
 
+## Card abstraction
+
+There are 123 million distinct river situations. The blueprint groups them into
+buckets and learns one strategy per bucket. The
+[`cluster`](../crates/poker-ai/src/bin/cluster.rs) binary builds the groups offline.
+
+| Street | Distinct situations | Described by | Grouped by |
+|---|---|---|---|
+| Preflop | 169 hand classes | — | not grouped |
+| Flop | 1.29 million | histogram of river equities, 50 bins | k-means++ |
+| Turn | 13.96 million | the same | k-means++ |
+| River | 123.16 million | equity against 8 opponent groups (OCHS), or one equity | k-means++, or an exact 1-D split |
+
+"Distinct" means after merging situations that differ only by swapping suits.
+
+- **Why a histogram on the flop and turn?** A flush draw and a middle pair can have
+  the same average equity and play completely differently. The histogram keeps the
+  shape: the draw is mostly near 0 or 1, the pair mostly in the middle.
+- **Why OCHS on the river?** Two hands with equal equity against a random hand can
+  be opposites against a strong range. OCHS measures equity against each of eight
+  strength groups instead.
+- **Each street is grouped on its own.** The turn does not depend on the flop bucket.
+- **Equities are exact.** Every one is a full enumeration, not a sample. All 1081
+  possible hands on a board are ranked once and swept in order, O(n log n), instead of
+  being compared pair by pair
+  ([`features/sweep.rs`](../crates/poker-ai/src/abstraction/features/sweep.rs)).
+- **Lookups are cheap.** `HandIndexer` turns a hand and board into a number with no
+  gaps, so finding a bucket is one calculation and one array read.
+
+A street without a bucket map uses its exact situations. Training still runs, but on
+a table many times larger that never fills up.
+
+## Bet sizes
+
+The real game allows any bet from the minimum to all-in. The blueprint knows only
+these sizes, as fractions of the pot after a call:
+
+| Street | Sizes | Notes |
+|---|---|---|
+| Preflop | 0.4, 0.75, 2.0 | opening to 2, 3 or 6 bb; 3-betting a 2 bb open to 4, 6 or 12 bb |
+| Flop, first bet | 0.33, 0.5, 1.0 | |
+| Flop, raise | 0.5, 1.0 | |
+| Turn | 0.5, 1.0 | |
+| River | 0.5, 0.75, 1.0, 1.5 | includes an overbet |
+
+All-in is always available as well, provided it is at least a minimum raise or a
+call. A size below the minimum raise is lifted to it, and sizes that come out equal
+are merged. Everything is computed in integers, so the tree is the same on every
+machine. [options.md](options.md#betting-tree) explains the choice of sizes.
+
+The menus are constants in
+[`betting.rs`](../crates/poker-core/src/betting.rs). **Changing one changes the
+betting tree, and existing blueprints stop working.**
+
+**Raise caps.** The blueprint also limits the raises on each street, and the first bet
+counts as one. At the cap, sized raises disappear but all-in stays. Without it, a real
+shove past the cap would have no counterpart in the abstract game.
+
+**Bets that are not on the menu:**
+
+- **While tracking a hand**, an opponent bet is mapped at random to one of its two
+  neighbouring sizes, with probabilities that are hard to exploit (pseudo-harmonic
+  mapping, Ganzfried & Sandholm 2013). A bet is never mapped to a check, which would
+  end the abstract street while the real one goes on.
+- **In a river re-solve**, the opponent's actual bet joins the menu, so nothing is
+  rounded. Menu sizes within 5% of the pot of it are dropped.
+- **A sized raise past the cap** maps to all-in. If the hand then continues, the
+  blueprint has no node for it, and later decisions are re-solved from the real
+  state.
+
+## Solvers
+
+Every solver here is a form of **counterfactual regret minimization** (CFR). At each
+decision it records how much better each action would have done ("regret"), and plays
+actions in proportion to their positive regret. In a two-player zero-sum game the
+*average* strategy converges to an equilibrium.
+
+| Job | Variant | What is used | Code |
+|---|---|---|---|
+| Blueprint training | external-sampling MCCFR with DCFR discounting | average strategy | `solver/mccfr/` |
+| River re-solve | CFR⁺, both whole ranges at once | average strategy | `resolving/vector_cfr/` |
+| Flop and turn search | Linear CFR with sampled boards | average strategy | `resolving/vector_search/` |
+| Reference solver | plain or discounted CFR over the full tree | average strategy | `validation/solver/full_cfr.rs` |
+| Reference re-solver | CFR⁺ over every pair of hands | last iterate | `validation/solver/predictive.rs` |
+
+Blueprint training combines three ideas:
+
+1. **External sampling** (Lanctot et al. 2009). One player tries every action;
+   the cards and the opponent's actions are sampled. This makes an iteration cheap
+   enough for a tree that cannot be walked in full.
+2. **Discounting** (DCFR, Brown & Sandholm 2019). Early iterations are mostly
+   noise, so they count for less. Three numbers control it: α for positive regret, β
+   for negative regret, γ for the average strategy
+   ([options.md](options.md#discount-schedule)).
+3. **Baseline** (VR-MCCFR, Schmid et al. 2019), optional. It subtracts a running
+   estimate from sampled values to reduce noise, at the cost of a third number per
+   action. Production leaves it off and spends the memory on more buckets.
+
+Lessons from building them:
+
+- **DCFR's advantage is noise suppression.** Without sampling, its average is no
+  better than plain CFR's.
+- **CFR⁺ needs alternating updates.** Updating both players at once converges far
+  more slowly.
+- **Predictive CFR⁺ diverged on Leduc** in its simple form, so despite its file name
+  `predictive.rs` runs plain CFR⁺.
+- **CFR⁺ and sampled boards do not mix well.** In the search's reference test it
+  converged several times slower than Linear CFR.
+- **A baseline must be stored per action.** One number per decision cancels out and
+  does nothing.
+
 ## How the bot decides a move
 
 The entry point is `Bot::act` in
 [`play/bot/mod.rs`](../crates/poker-ai/src/play/bot/mod.rs).
 
-**1. Catch up.** The real hand is mirrored inside the abstract game. An opponent
-bet that is not on the menu is mapped at random to one of its two neighbouring
-sizes, with probabilities that are hard to exploit (pseudo-harmonic mapping,
-Ganzfried & Sandholm 2013). A bet is never mapped to a check, which would end the
-abstract street while the real one goes on.
+**1. Catch up.** The real hand is mirrored inside the abstract game. Opponent bets
+that are not on the menu are translated as described under [Bet sizes](#bet-sizes).
 
 **2. Update the ranges.** Each observed action makes the hands that would take it
 more likely (Bayes' rule). The likelihoods come from whatever strategy describes
@@ -115,9 +232,9 @@ It falls back to the other methods when the mirror has lost the hand.
 ### Why ordinary flop and turn spots are not re-solved
 
 Cut off at the next card, the re-solver lets the opponent pick the river pot size
-separately for each hand. That is too pessimistic: facing a turn lead it folded 81%
-of the time, where Slumbot folds 43% and the blueprint 40%. It is used only where
-the alternative is a pot-odds rule that never raises.
+separately for each hand. That is too pessimistic: facing a turn lead it folds
+[about twice as often](results.md#folding-to-a-turn-lead) as Slumbot or the blueprint.
+It is used only where the alternative is a pot-odds rule that never raises.
 
 ## Production and validation
 
@@ -133,6 +250,13 @@ to see.
 | `games/blueprint` rules | `validation/games/nlhe`, real betting over a handful of fixed deals |
 | `evaluation/vector_br` | a scalar best response in its own tests |
 
+A new solver feature has to pass each step before the next:
+
+1. **Kuhn poker**: known value −1/18.
+2. **Leduc poker**: 288 information sets, value −0.0856.
+3. **Push/fold hold'em**: real rules, 338 information sets, converges in a minute.
+4. **The full game**, measured by `play expl` and then by a match.
+
 Everything under `validation/` may be as slow as it likes and never ships.
 Production code mentions it only in tests and documentation links. To check:
 
@@ -147,8 +271,6 @@ nm -C target/release/train | grep -c 'poker_ai::validation::'   # expect 0
   an entry in a table.
 - **Strength comes from training and search.** No hand-written strategy rules and
   no overrides at the table.
-- **Exact features.** Equities are enumerated rather than sampled, so sampling
-  noise does not limit bucket quality.
 - **Raise caps are the main size control.** They belong to the blueprint game; the
   engine itself has no cap.
 - **Reproducible by default.** Clustering, serial training and batched training

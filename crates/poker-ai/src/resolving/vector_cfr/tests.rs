@@ -256,7 +256,7 @@ fn continuation_count_robustness_sweep() {
     // may still adapt among all four continuations.
     //
     // Almost none: K = 2 is about as exploitable as K = 1, or worse
-    // (`docs/measurements.md`).  So K is not a knob for buying back
+    // (`docs/results.md`).  So K is not a knob for buying back
     // turn/flop resolve cost; leaf-evaluation throughput is.
     use crate::validation::resolving::leaf_eval::MultiContinuationLeaf;
     let beliefs = duel_ranges();

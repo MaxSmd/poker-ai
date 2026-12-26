@@ -81,7 +81,7 @@ impl PruningConfig {
 /// Never skipped: an action regret matching would play, and one that ends the
 /// hand, whose value costs nothing to look up.
 ///
-/// Off by default: on small games it did not pay (`docs/measurements.md`).  Like
+/// Off by default: on small games it did not pay (`docs/options.md`).  Like
 /// the streak-based form it needs `β > 0`: see "When RBP can fire at all".
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampledPruning {

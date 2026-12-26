@@ -39,7 +39,7 @@ The arguments are the flop, turn and river bucket counts (default 1500 1500 3000
 the same as `cluster`). It counts the exact betting tree and prints table memory
 with and without the baseline, and the size of the finished strategy. Heads-up
 rows take under a second. Do this first: the bucket counts and raise caps decide
-whether a run fits. [memory-budget.md](memory-budget.md) explains the columns.
+whether a run fits. [options.md](options.md#memory) explains the columns.
 
 ### 2. Build the card abstraction: `cluster`
 
@@ -84,7 +84,7 @@ train blueprint [iterations] [stack_bb] [seed] [flags]     defaults: 1000000 20 
 | `--also-average=G[@N],...` | with `--soa`, not `--parallel`: keep further averages of the same run, weighing iteration t by t^G and counting only what comes after iteration N. 4 bytes per slot each, saved as `blueprint_holdem.avg-*.bin` for `play --policy=`. [Why](options.md#which-average-to-play) |
 | `--resume` | continue from the checkpoint in `--data`, if there is one |
 | `--chunk=N` | iterations between progress lines and checkpoints (default 1% of the run) |
-| `--prune=BB` | experimental, with `--soa --atomic` and β > 0. [Leave it off](options.md#3-training-refinements) |
+| `--prune=BB` | experimental, with `--soa --atomic` and β > 0. [Leave it off](options.md#training-refinements) |
 | `--optimistic` | experimental, without `--soa` |
 
 An interruption costs at most one chunk. A resumed run keeps the checkpoint's

@@ -422,10 +422,11 @@ No-Limit Hold'em allows bets of any integer chip amount from the minimum raise u
 Abstract bet sizes are expressed as fractions of the pot, by street, and stored as **`(numerator, denominator)` integer pairs** — never floats ([`betting.rs`](../crates/poker-core/src/betting.rs)):
 
 ```rust
-pub const FLOP_BET_FRACS:    &[(u32, u32)] = &[(33, 100), (67, 100), (1, 1)];
-pub const TURN_BET_FRACS:    &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1)];
+pub const FLOP_BET_FRACS:    &[(u32, u32)] = &[(33, 100), (1, 2), (1, 1)];
+pub const FLOP_RAISE_FRACS:  &[(u32, u32)] = &[(1, 2), (1, 1)];
+pub const TURN_BET_FRACS:    &[(u32, u32)] = &[(1, 2), (1, 1)];
 pub const RIVER_BET_FRACS:   &[(u32, u32)] = &[(1, 2), (3, 4), (1, 1), (3, 2)]; // incl. 1.5× overbet
-pub const PREFLOP_BET_FRACS: &[(u32, u32)] = &[(2, 5), (1, 1), (2, 1)]; // opens to 2, 3.5, 6 bb
+pub const PREFLOP_BET_FRACS: &[(u32, u32)] = &[(2, 5), (3, 4), (2, 1)]; // opens to 2, 3, 6 bb
 ```
 
 The river gets an extra 1.5× overbet because **overbets are disproportionately important on the river**: with no cards to come, polarized ranges benefit from oversized bets that put opponents to hard decisions. Omit it and the agent never learns it, leaving value on the table.
@@ -442,7 +443,12 @@ pub fn abstract_raise_amounts(
 ) -> ([u32; 6], usize) {
     let mut amounts = [0u32; 6];
     let mut count = 0usize;
-    let fracs: &[(u32, u32)] = match street { 0 => PREFLOP_BET_FRACS, 1 => FLOP_BET_FRACS, /* ... */ };
+    let fracs: &[(u32, u32)] = match street {
+        0 => PREFLOP_BET_FRACS,
+        1 if current_bet > 0 => FLOP_RAISE_FRACS,
+        1 => FLOP_BET_FRACS,
+        /* ... */
+    };
 
     for &(num, den) in fracs {
         let base = pot as u64 + current_bet as u64;
@@ -542,7 +548,7 @@ A real training run visits fewer nodes per second and thread than this. There th
 | Undo records only what changed | 64 bytes per action, one player restored in the common case | a flag and a branch for actions that close a street |
 | Integer bet sizes | the same tree on every platform | fractions written as pairs |
 | Bitmasks for folded and all-in | one-instruction checks and counts | at most 8 players |
-| Three or four bet sizes per street | a finite tree a solver can converge on | strategies are only as good as the menu |
+| Two to four bet sizes per street | a finite tree a solver can converge on | strategies are only as good as the menu |
 
 ---
 
@@ -566,4 +572,4 @@ The patterns in `poker-core` generalize beyond poker:
 
 ## Where to Go Next
 
-`poker-core` only knows the rules. The solver, the card abstraction and the live bot are in `poker-ai`: see [architecture.md](architecture.md) for how they fit together and [summary.md](summary.md) for how well they play.
+`poker-core` only knows the rules. The solver, the card abstraction and the live bot are in `poker-ai`: see [architecture.md](architecture.md) for how they fit together and [results.md](results.md) for how well they play.

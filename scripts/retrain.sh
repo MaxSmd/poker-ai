@@ -8,7 +8,7 @@
 #
 #   * thinner menu   Slumbot's half-pot flop bet and 6 bb 3-bet are on it, and
 #                    fewer raise sizes make the table 8.9 GB instead of 19.5
-#                    (docs/action-abstraction.md).  A blueprint only fits the
+#                    (docs/options.md).  A blueprint only fits the
 #                    code it was trained with, so bp_fine needs the old build.
 #   * three averages the deployed strategy is a weighted mean over the run.  The
 #                    schedule weighs iteration t by t^2; AVERAGES are kept beside

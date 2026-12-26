@@ -17,7 +17,7 @@
 //! of the sum, far above `f32` epsilon.
 //!
 //! Iterating only the live hands through an index list is *slower* — indexed
-//! loads defeat the vectorization (`docs/measurements.md`).
+//! loads defeat the vectorization (`docs/results.md`).
 
 use crate::abstraction::features::{combo_cards, PreparedRunout, PreparedShowdown};
 use crate::resolving::belief_state::NUM_COMBOS;

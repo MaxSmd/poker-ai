@@ -8,7 +8,7 @@ front of it.
 It plays [Slumbot](https://www.slumbot.com), the standard public benchmark bot, at
 200 big blinds. With flop and turn search it scored **−6.8 ± 22.0 bb/100** over
 20,000 hands: a small loss, not statistically distinguishable from break-even.
-[docs/summary.md](docs/summary.md) has every result and its caveats.
+[docs/results.md](docs/results.md) has every result and its caveats.
 
 | Street | How a move is chosen |
 |---|---|
@@ -107,14 +107,10 @@ Nothing under `validation/` is linked into a shipped binary. See
 
 | Read this | To find out |
 |---|---|
-| [architecture.md](docs/architecture.md) | how the parts fit together and how the bot decides a move |
-| [usage.md](docs/usage.md) | every command, flag, environment variable and script |
-| [summary.md](docs/summary.md) | what has been measured, and what has not |
-| [options.md](docs/options.md) | why each setting is what it is, and what the alternatives cost |
-| [abstraction.md](docs/abstraction.md) | how hands are grouped into buckets |
-| [action-abstraction.md](docs/action-abstraction.md) | which bet sizes the blueprint knows |
-| [cfr-notes.md](docs/cfr-notes.md) | the solver algorithms and how they are validated |
-| [memory-budget.md](docs/memory-budget.md) | what a training run costs in memory |
-| [poker-core-deep-dive.md](docs/poker-core-deep-dive.md) | the design of the game engine |
+| [architecture.md](docs/architecture.md) | how it works: card groups, bet sizes, solvers, and how the bot decides a move |
+| [usage.md](docs/usage.md) | how to run it: every command, flag, environment variable and script |
+| [options.md](docs/options.md) | why each setting is what it is, and what it costs in memory and time |
+| [results.md](docs/results.md) | how good it is: what has been measured, and what has not |
+| [poker-core-deep-dive.md](docs/poker-core-deep-dive.md) | how the game engine is built |
 
 Module-level detail lives in the code: `cargo doc --no-deps --open`.

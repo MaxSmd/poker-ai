@@ -19,7 +19,7 @@
 //!
 //! The solver is Linear CFR (any [`Discount`] can be set) with alternating
 //! updates.  Not CFR⁺, whose regret floor is fragile under sampled chance.
-//! Measurements behind these choices are in `docs/measurements.md`.
+//! Measurements behind these choices are in `docs/results.md`.
 //!
 //! **Card removal and the sampled runout.**  A runout that uses one of a pair's
 //! four hole cards cannot happen with that pair, so leaf values only count pairs
@@ -103,7 +103,7 @@ pub struct VectorSearchConfig {
     ///
     /// So the bound is on the opponent's range as a whole: against an exploitable
     /// blueprint one hand can still gain while others lose.  Unsafe, the search
-    /// beat the blueprint and lost to Slumbot (`docs/measurements.md`).
+    /// beat the blueprint and lost to Slumbot (`docs/results.md`).
     pub safe: bool,
     pub seed: u64,
     /// Fill [`SearchResult::report`].

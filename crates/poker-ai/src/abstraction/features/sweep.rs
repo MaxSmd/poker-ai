@@ -678,7 +678,7 @@ mod runout_denominator_tests {
     /// mean a closer estimate, monotonically, or `runout_sample` is not
     /// something a caller can trade against latency.  One round is off by about
     /// 12% of the value scale at 4 of 48 completions and 3% at 24
-    /// (`docs/measurements.md`); CFR averages that away.
+    /// (`docs/results.md`); CFR averages that away.
     #[test]
     fn sampling_noise_falls_monotonically_with_sample_size() {
         let board = [make_card(12, 0), make_card(11, 1), make_card(4, 2), make_card(2, 3), NO_CARD];

@@ -212,7 +212,7 @@ fn visible(street: u8) -> usize {
 /// Before every decision the actor's random stream restarts at a hash of
 /// the deal and the action string (common random numbers), so the two hands
 /// of a pair diverge only where the bots' strategies do.  With independent
-/// draws, pairing was no better than not pairing (`docs/measurements.md`).
+/// draws, pairing was no better than not pairing (`docs/options.md`).
 fn play_hand(bots: &mut [Bot; 2], a_pos: u8, deal: &Deal, deal_id: u64) -> Result<Hand, String> {
     let pos_of = [a_pos, 1 - a_pos];
     let mut states = [

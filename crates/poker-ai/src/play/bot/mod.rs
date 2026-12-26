@@ -55,14 +55,14 @@ pub struct BotConfig {
     /// This leaf over-folds, because the opponent picks the river pot per hand —
     /// large when ahead, small when behind.  That is why turn and flop
     /// re-solving is kept to [`Self::resolve_desynced`]
-    /// (`docs/measurements.md`).
+    /// (`docs/results.md`).
     pub continuations: Vec<f64>,
     /// Runout completions evaluated per iteration at each depth-cut leaf
     /// (`0` = exact).  Sampling trades per-iteration accuracy, which CFR
     /// averages away, for latency.
     ///
     /// At 64 the turn stays exact (it has only 48 completions) and a flop
-    /// decision takes 2.1 s instead of 24.6 s (`docs/measurements.md`).  More is
+    /// decision takes 2.1 s instead of 24.6 s (`docs/results.md`).  More is
     /// a better strategy, so raise it on a machine with headroom.
     ///
     /// Ignored on the river and by CFV extraction, which stays exact because the
@@ -231,7 +231,7 @@ pub struct HandState {
 /// strategy for the opponent (Pluribus's belief update), not the blueprint's:
 /// the blueprint's reply answers the range the *blueprint* would have bet.
 /// Reading them with the blueprint gave the river solve a wrong range and lost
-/// to Slumbot (`docs/measurements.md`).
+/// to Slumbot (`docs/results.md`).
 #[derive(Clone)]
 pub(crate) struct SearchMemo {
     /// The abstract street searched and the history length at its root:
