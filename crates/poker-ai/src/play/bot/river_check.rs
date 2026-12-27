@@ -11,7 +11,7 @@
 use poker_core::action::Action;
 
 use super::{Bot, HandState};
-use crate::play::protocol::parse_action;
+use crate::play::protocol::parse_action_at;
 use crate::play::tracker::RealMove;
 use crate::resolving::belief_state::{BeliefState, NUM_COMBOS};
 use crate::resolving::vector_cfr::{ResolveConfig, VectorCfr};
@@ -42,7 +42,7 @@ impl Bot {
     /// played it so far; it is not advanced.  One result per [`RIVER_ARMS`].
     pub fn river_check(&mut self, hs: &HandState, action_str: &str, board: &[u8]) -> Result<[RiverCheck; 3], String> {
         let mut start = hs.clone();
-        let parsed = parse_action(action_str)?;
+        let parsed = parse_action_at(action_str, hs.stakes)?;
         self.sync(&mut start, &parsed, board);
         if parsed.street != 3 || parsed.next_pos != 0 || start.my_pos != 1 {
             return Err("river_check needs the start of a river where we are the small blind".into());
@@ -77,7 +77,7 @@ impl Bot {
             };
             let line = format!("{action_str}{token}");
             let mut faced = start.clone();
-            let parsed = parse_action(&line)?;
+            let parsed = parse_action_at(&line, hs.stakes)?;
             self.sync(&mut faced, &parsed, board);
             let here = self.resolve_root(&faced, &parsed, board, faced.my_seat);
             for (arm, &(_, from_reply, gadget)) in RIVER_ARMS.iter().enumerate() {

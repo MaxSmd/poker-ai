@@ -28,6 +28,9 @@
 #   5. match    MATCH_HANDS hands against Slumbot, off by default: never run
 #               one beside another match
 #
+# STACK is the depth in big blinds (scripts/train_depths.sh trains several).  An
+# empty AVERAGES keeps only the main average, an empty EXPL_SEEDS skips step 4.
+#
 # WAIT_LOAD: training starts once the load average has been below this for three
 # checks, five minutes apart.  0 starts at once.
 #
@@ -39,16 +42,18 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 DIR=${DIR:-data/bp_menu}
 CAPS=${CAPS:-3,3,2,1}
+STACK=${STACK:-200}
 BUCKETS=${BUCKETS:-"12000 12000 1200"}
 BUCKETS_FROM=${BUCKETS_FROM:-data/bp_fine}
 ITERS=${ITERS:-10000000000}
-AVERAGES=${AVERAGES:-1,0@1000000000}
+AVERAGES=${AVERAGES-1,0@1000000000}
 TRAIN_FLAGS=${TRAIN_FLAGS:-"--no-baseline --discount=1.5,0.5,2"}
 CHUNK=${CHUNK:-200000000}
 THREADS=${THREADS:-32}
 WAIT_LOAD=${WAIT_LOAD:-70}
 FREE_GB=${FREE_GB:-45}
 EXPL_FLOPS=${EXPL_FLOPS:-32}
+EXPL_SEEDS=${EXPL_SEEDS-1 2}
 MATCH_HANDS=${MATCH_HANDS:-0}
 BIN=${BIN:-./target/release}
 
@@ -101,10 +106,10 @@ if [ "$DONE" -lt "$ITERS" ]; then
     # Two checkpoints exist while one is being written.
     free=$(df -Pk "$DIR" | awk 'NR == 2 { print int($4 / 1000000) }')
     [ "$free" -ge "$FREE_GB" ] || { step "only $free GB free under $DIR, need $FREE_GB"; exit 1; }
-    step "train $ITERS iterations, caps $CAPS, $TRAIN_FLAGS, averages $AVERAGES"
+    step "train $ITERS iterations, $STACK bb, caps $CAPS, $TRAIN_FLAGS, averages ${AVERAGES:-none}"
     # shellcheck disable=SC2086  # TRAIN_FLAGS is a word list
-    nice -n 19 "$BIN/train" blueprint "$ITERS" 200 1 --cap="$CAPS" --soa --atomic="$THREADS" \
-        $TRAIN_FLAGS --also-average="$AVERAGES" --chunk="$CHUNK" --resume --data="$DIR" \
+    nice -n 19 "$BIN/train" blueprint "$ITERS" "$STACK" 1 --cap="$CAPS" --soa --atomic="$THREADS" \
+        $TRAIN_FLAGS ${AVERAGES:+--also-average="$AVERAGES"} --chunk="$CHUNK" --resume --data="$DIR" \
         >> "$DIR/train.log" 2>&1 \
         || { step "train FAILED — see $DIR/train.log"; exit 1; }
     # Results of a shorter run are not results of this one.
@@ -121,13 +126,13 @@ fi
 if [ ! -f "$DIR/chart.txt" ]; then
     step "preflop chart -> $DIR/chart.txt"
     # Via a temp file, so a failure is retried next run rather than kept.
-    "$BIN/play" chart --cap="$CAPS" --data="$DIR" > "$DIR/chart.tmp" 2>&1 \
+    "$BIN/play" chart --cap="$CAPS" --stack-bb="$STACK" --data="$DIR" > "$DIR/chart.tmp" 2>&1 \
         && mv "$DIR/chart.tmp" "$DIR/chart.txt" \
         || { step "chart FAILED — see $DIR/chart.tmp"; exit 1; }
 fi
 
 # Same flops, samples and seed for every average, so the differences are paired.
-for seed in 1 2; do
+for seed in $EXPL_SEEDS; do
     for policy in "$DIR"/blueprint_holdem.bin "$DIR"/blueprint_holdem.avg-*.bin; do
         [ -f "$policy" ] || continue
         name=$(basename "$policy" .bin)
@@ -136,7 +141,7 @@ for seed in 1 2; do
         out="$DIR/expl_${name:-main}_seed$seed"
         [ ! -f "$out.txt" ] || continue
         step "exploitability of ${name:-the main average}, seed $seed"
-        RAYON_NUM_THREADS=$THREADS nice -n 19 "$BIN/play" expl --cap="$CAPS" --data="$DIR" \
+        RAYON_NUM_THREADS=$THREADS nice -n 19 "$BIN/play" expl --cap="$CAPS" --stack-bb="$STACK" --data="$DIR" \
             --policy="$policy" --flops="$EXPL_FLOPS" --seed="$seed" > "$out.tmp" 2> "$out.err" \
             && mv "$out.tmp" "$out.txt" \
             || { step "expl FAILED — see $out.err"; exit 1; }
@@ -145,18 +150,20 @@ done
 
 if [ "$MATCH_HANDS" -gt 0 ] && [ ! -f "$DIR/slumbot.log" ]; then
     step "slumbot $MATCH_HANDS hands"
-    nice -n 19 "$BIN/play" slumbot "$MATCH_HANDS" --search --cap="$CAPS" --data="$DIR" \
+    nice -n 19 "$BIN/play" slumbot "$MATCH_HANDS" --search --cap="$CAPS" --stack-bb="$STACK" --data="$DIR" \
         --log-hands="$DIR/hands.jsonl" > "$DIR/slumbot.tmp" 2>&1 \
         && mv "$DIR/slumbot.tmp" "$DIR/slumbot.log" \
         || { step "match FAILED — see $DIR/slumbot.tmp"; exit 1; }
 fi
 
 {
-    echo "Blueprint caps $CAPS, buckets $BUCKETS, $DONE iterations, $TRAIN_FLAGS ($DIR)"
+    echo "Blueprint $STACK bb, caps $CAPS, buckets $BUCKETS, $DONE iterations, $TRAIN_FLAGS ($DIR)"
     grep -E "info sets|Saved" "$DIR/train.log" | tail -4
-    echo
-    echo "Exploitability (main is t^2; another average needs 10% less under both seeds):"
-    grep -H "Abstract-game exploitability" "$DIR"/expl_*_seed?.txt | sed "s|^$DIR/||"
+    if [ -n "$EXPL_SEEDS" ]; then
+        echo
+        echo "Exploitability (main is t^2; another average needs 10% less under both seeds):"
+        grep -H "Abstract-game exploitability" "$DIR"/expl_*_seed?.txt | sed "s|^$DIR/||"
+    fi
     if [ -f "$DIR/slumbot.log" ]; then
         echo
         grep -E "^Done:|^Blueprint lookups|^Abstraction tracking" "$DIR/slumbot.log"

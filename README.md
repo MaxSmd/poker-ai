@@ -91,10 +91,11 @@ crates/poker-ai/
   src/solver/          the CFR trainers and their regret tables
   src/resolving/       solving at the table: river re-solve, flop/turn search
   src/evaluation/      exploitability, best response, local best response
-  src/play/            the live bot, bet translation, Slumbot client
+  src/play/            the live bot, bet translation, Slumbot client, stack depths
   src/validation/      slow reference versions, for checking only
   src/bin/             train, cluster, memory_estimate, play
   examples/            benchmarks
+crates/chipzen/        the client for chipzen.ai, built only on request
 docs/                  see below
 scripts/               long runs and match-log analysis
 data/                  generated files, not in git

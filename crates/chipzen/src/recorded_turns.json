@@ -1,0 +1,312 @@
+[
+ {
+  "type": "turn_request",
+  "match_id": "recorded-poker",
+  "seq": 4,
+  "server_ts": "2026-12-01T12:00:00.000Z",
+  "seat": 0,
+  "request_id": "req_preflop",
+  "timeout_ms": 5000,
+  "turn_duration_ms": 5000,
+  "valid_actions": [
+   "fold",
+   "call",
+   "raise"
+  ],
+  "state": {
+   "hand_number": 1,
+   "phase": "preflop",
+   "your_hole_cards": [
+    "Ah",
+    "Kd"
+   ],
+   "board": [],
+   "pot": 15,
+   "your_stack": 995,
+   "opponent_stacks": [
+    990
+   ],
+   "to_call": 5,
+   "min_raise": 20,
+   "max_raise": 1000,
+   "action_history": [
+    {
+     "seat": 0,
+     "action": "post_small_blind",
+     "amount": 5,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "post_big_blind",
+     "amount": 10,
+     "phase": "preflop",
+     "is_timeout": false
+    }
+   ]
+  }
+ },
+ {
+  "type": "turn_request",
+  "match_id": "recorded-poker",
+  "seq": 6,
+  "server_ts": "2026-12-01T12:00:00.000Z",
+  "seat": 0,
+  "request_id": "req_flop",
+  "timeout_ms": 5000,
+  "turn_duration_ms": 5000,
+  "valid_actions": [
+   "check",
+   "raise"
+  ],
+  "state": {
+   "hand_number": 1,
+   "phase": "flop",
+   "your_hole_cards": [
+    "Ah",
+    "Kd"
+   ],
+   "board": [
+    "2s",
+    "7d",
+    "Tc"
+   ],
+   "pot": 20,
+   "your_stack": 990,
+   "opponent_stacks": [
+    990
+   ],
+   "to_call": 0,
+   "min_raise": 10,
+   "max_raise": 990,
+   "action_history": [
+    {
+     "seat": 0,
+     "action": "post_small_blind",
+     "amount": 5,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "post_big_blind",
+     "amount": 10,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 0,
+     "action": "call",
+     "amount": 5,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "check",
+     "amount": 0,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "check",
+     "amount": 0,
+     "phase": "flop",
+     "is_timeout": false
+    }
+   ]
+  }
+ },
+ {
+  "type": "turn_request",
+  "match_id": "recorded-poker",
+  "seq": 8,
+  "server_ts": "2026-12-01T12:00:00.000Z",
+  "seat": 0,
+  "request_id": "req_turn",
+  "timeout_ms": 5000,
+  "turn_duration_ms": 5000,
+  "valid_actions": [
+   "fold",
+   "call",
+   "raise"
+  ],
+  "state": {
+   "hand_number": 1,
+   "phase": "turn",
+   "your_hole_cards": [
+    "Ah",
+    "Kd"
+   ],
+   "board": [
+    "2s",
+    "7d",
+    "Tc",
+    "Kh"
+   ],
+   "pot": 30,
+   "your_stack": 990,
+   "opponent_stacks": [
+    980
+   ],
+   "to_call": 10,
+   "min_raise": 20,
+   "max_raise": 990,
+   "action_history": [
+    {
+     "seat": 0,
+     "action": "post_small_blind",
+     "amount": 5,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "post_big_blind",
+     "amount": 10,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 0,
+     "action": "call",
+     "amount": 5,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "check",
+     "amount": 0,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "check",
+     "amount": 0,
+     "phase": "flop",
+     "is_timeout": false
+    },
+    {
+     "seat": 0,
+     "action": "check",
+     "amount": 0,
+     "phase": "flop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "raise",
+     "amount": 10,
+     "phase": "turn",
+     "is_timeout": false
+    }
+   ]
+  }
+ },
+ {
+  "type": "turn_request",
+  "match_id": "recorded-poker",
+  "seq": 10,
+  "server_ts": "2026-12-01T12:00:00.000Z",
+  "seat": 0,
+  "request_id": "req_river",
+  "timeout_ms": 5000,
+  "turn_duration_ms": 5000,
+  "valid_actions": [
+   "check",
+   "raise"
+  ],
+  "state": {
+   "hand_number": 1,
+   "phase": "river",
+   "your_hole_cards": [
+    "Ah",
+    "Kd"
+   ],
+   "board": [
+    "2s",
+    "7d",
+    "Tc",
+    "Kh",
+    "3c"
+   ],
+   "pot": 40,
+   "your_stack": 980,
+   "opponent_stacks": [
+    980
+   ],
+   "to_call": 0,
+   "min_raise": 10,
+   "max_raise": 980,
+   "action_history": [
+    {
+     "seat": 0,
+     "action": "post_small_blind",
+     "amount": 5,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "post_big_blind",
+     "amount": 10,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 0,
+     "action": "call",
+     "amount": 5,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "check",
+     "amount": 0,
+     "phase": "preflop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "check",
+     "amount": 0,
+     "phase": "flop",
+     "is_timeout": false
+    },
+    {
+     "seat": 0,
+     "action": "check",
+     "amount": 0,
+     "phase": "flop",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "raise",
+     "amount": 10,
+     "phase": "turn",
+     "is_timeout": false
+    },
+    {
+     "seat": 0,
+     "action": "call",
+     "amount": 10,
+     "phase": "turn",
+     "is_timeout": false
+    },
+    {
+     "seat": 1,
+     "action": "check",
+     "amount": 0,
+     "phase": "river",
+     "is_timeout": false
+    }
+   ]
+  }
+ }
+]

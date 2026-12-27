@@ -20,6 +20,7 @@ mod traits;
 mod tests;
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use poker_core::action::{Action, ActionList};
 use poker_core::legal_actions;
@@ -46,7 +47,9 @@ pub struct BlueprintHoldem {
     button: u8,
     /// Information abstraction for the post-flop streets, indexed
     /// `flop = 0, turn = 1, river = 2`.  `None` ⇒ that street is unabstracted.
-    street_buckets: [Option<BucketMap>; 3],
+    /// Shared, because the maps depend on the cards alone: blueprints of
+    /// several stack depths can use one copy.
+    street_buckets: [Option<Arc<BucketMap>>; 3],
     /// Dense hand indexers per post-flop street (`[2,3] / [2,4] / [2,5]`), used
     /// for the unabstracted fallback key when a street has no bucket map.
     indexers: [HandIndexer; 3],
@@ -233,8 +236,8 @@ impl BlueprintHoldem {
 
     /// Attach a street's information abstraction (`flop = 0, turn = 1,
     /// river = 2`).
-    pub fn with_street_bucket(mut self, street: usize, buckets: BucketMap) -> Self {
-        self.street_buckets[street] = Some(buckets);
+    pub fn with_street_bucket(mut self, street: usize, buckets: impl Into<Arc<BucketMap>>) -> Self {
+        self.street_buckets[street] = Some(buckets.into());
         self
     }
 

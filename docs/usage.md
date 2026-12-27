@@ -178,6 +178,35 @@ take them.
 PATH), `--token=T`, and `--username=U --password=P`. A password given as a flag is
 visible to other users of the machine in the process list.
 
+### Chipzen: changing stacks and blinds
+
+[Chipzen](https://chipzen.ai) matches start 100 bb deep, the blinds rise every 20
+hands, and play goes on until one bot has all the chips. One blueprint knows one
+depth, so this takes several:
+
+```bash
+BUCKETS_FROM=data/bp_fine ./scripts/train_depths.sh     # writes data/depths/<N>bb/
+cargo build --release -p chipzen                        # not part of a plain build
+./target/release/chipzen --check                        # offline: loads every depth, tests the handshake
+CHIPZEN_BOT_ID=... CHIPZEN_EXTBOT_TOKEN=... ./target/release/chipzen
+```
+
+Each hand is played with the trained depth nearest to the shorter stack. Bets are
+translated in pot fractions as against Slumbot, and the river is solved at the real
+stacks. Flop and turn search is on, for at most half the match's clock. The bot must
+be connected when a match starts; the client reconnects by itself. The flags are in
+the header of [`main.rs`](../crates/chipzen/src/main.rs).
+
+`--check` does not test the play. For that, before a season, play whole matches
+against random moves, with the trained depths and Chipzen's rules:
+
+```bash
+CHIPZEN_DEPTHS=$PWD/data/depths cargo test --release -p poker-ai --lib trained_depths -- --ignored --nocapture
+```
+
+It fails on an illegal move or if a depth is played without its blueprint. It does
+not say how strong the bot is.
+
 ### Older strategy files
 
 Strategies trained without `--soa`, or before the dense format, are about five
@@ -266,6 +295,7 @@ configured by environment variables, such as `THREADS=16 ./scripts/duel.sh`.
 | Script | Purpose |
 |---|---|
 | `retrain.sh` | the whole training pipeline, then the exploitability of each average. `MATCH_HANDS=10000` adds a match |
+| `train_depths.sh` | one blueprint per stack depth for Chipzen, through `retrain.sh` |
 | `duel.sh` | `play duel` plus a spot report |
 | `river_check.sh` | tests the river solve against logged spots and an exact best response |
 | `overnight_evals.sh` | a sweep of `lbr` and `expl` ablations. Set up for a cap-2 blueprint in `data/` |
@@ -292,6 +322,8 @@ python3 scripts/train_wandb.py --name my-run -- \
 | `blueprint_holdem_soa.ckpt` | `train blueprint --soa` | as large as the regret table; needed to resume or extend |
 | `blueprint_holdem.ckpt` | `train blueprint` | the same, without `--soa` |
 | `blueprint_holdem.bin` | `train blueprint` | the strategy that `play` loads |
+| `depths/<N>bb/` | `train_depths.sh` | one directory per stack depth, as above |
+| `depths/matches.jsonl` | `chipzen` | every match's start, hand results and end |
 | `blueprint_pushfold.bin`, `.ckpt` | `train` | the push/fold game |
 | `slumbot_token.txt` | `play slumbot` | session token, reused by the next match |
 | `slumbot_results.csv` | `play slumbot` | hand number and winnings; appended to across matches |

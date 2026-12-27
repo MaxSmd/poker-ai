@@ -35,9 +35,9 @@ fi
 
 fast() {
     echo "== build =="
-    cargo build --all-targets
+    cargo build --workspace --all-targets
     echo "== clippy =="
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
     # Docs are gated like the code: a `[`Foo`]` that no longer resolves fails
     # here. Without this the whole doc layer is the one subsystem with no
     # check, and it rots silently under every rename. Covers the bins too,
@@ -45,7 +45,7 @@ fast() {
     echo "== docs =="
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all
     echo "== tests =="
-    cargo test --release
+    cargo test --workspace --release
 }
 
 gates() {

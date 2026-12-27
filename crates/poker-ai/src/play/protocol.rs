@@ -11,6 +11,9 @@
 //! preflop, first postflop), **pos 1 = small blind / button** (first to act
 //! preflop).  Blinds 50/100, stacks 20 000 (200 bb), reset every hand.
 //!
+//! Other tables use the same string at their own [`Stakes`]
+//! ([`parse_action_at`]); [`parse_action`] is Slumbot's.
+//!
 //! [`parse_action`] is a faithful port of the validation logic in Slumbot's
 //! published `sample_api.py` (same legality rules, same street bookkeeping),
 //! extended to also emit the per-player chip state and the ordered [`Event`]
@@ -22,6 +25,28 @@ pub const BIG_BLIND: u32 = 100;
 pub const STACK_SIZE: u32 = 20_000;
 const NUM_STREETS: u8 = 4;
 
+/// The blinds and the effective stack of one hand.
+///
+/// `stack` is the **smaller** of the two players' stacks at the start of the
+/// hand: heads-up, no chip beyond it can be won or lost, so a hand between
+/// unequal stacks is the same game as one where both hold the smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stakes {
+    pub small_blind: u32,
+    pub big_blind: u32,
+    pub stack: u32,
+}
+
+impl Stakes {
+    /// Slumbot's table: every hand starts 200 bb deep.
+    pub const SLUMBOT: Stakes = Stakes { small_blind: SMALL_BLIND, big_blind: BIG_BLIND, stack: STACK_SIZE };
+
+    /// The effective stack in big blinds.
+    pub fn depth_bb(&self) -> f64 {
+        self.stack as f64 / self.big_blind as f64
+    }
+}
+
 /// One observed action. `pos` is in Slumbot convention (0 = BB, 1 = SB).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
@@ -32,6 +57,8 @@ pub struct Event {
     pub pot_before: u32,
     /// The street's outstanding bet level before this action.
     pub bet_before: u32,
+    /// Chips the actor had put in on earlier streets.
+    pub committed_before: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +73,8 @@ pub enum EventKind {
 /// The full public state encoded by an action string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parsed {
+    /// The hand's blinds and effective stack.
+    pub stakes: Stakes,
     /// Current street, `0..=3` (preflop..river).
     pub street: u8,
     /// Next player to act (Slumbot pos), `-1` if the hand needs no more actions.
@@ -74,7 +103,7 @@ impl Parsed {
 
     /// Remaining stack of `pos`.
     pub fn stack(&self, pos: usize) -> u32 {
-        STACK_SIZE - self.total_committed[pos]
+        self.stakes.stack - self.total_committed[pos]
     }
 }
 
@@ -82,17 +111,26 @@ impl Parsed {
 /// violation (same conditions `sample_api.py` rejects, plus an action after
 /// the hand has ended, which the reference lets through).
 pub fn parse_action(action: &str) -> Result<Parsed, String> {
+    parse_action_at(action, Stakes::SLUMBOT)
+}
+
+/// [`parse_action`] at any `stakes`.  A blind larger than the effective stack
+/// is posted all-in.
+pub fn parse_action_at(action: &str, stakes: Stakes) -> Result<Parsed, String> {
     let bytes = action.as_bytes();
-    // Blinds are posted: the small blind opens, facing half a big blind.
+    // Blinds are posted: the small blind opens, facing the rest of the big one.
+    let sb = stakes.small_blind.min(stakes.stack);
+    let bb = stakes.big_blind.min(stakes.stack);
     let mut p = Parsed {
+        stakes,
         street: 0,
         next_pos: 1,
-        street_last_bet_to: BIG_BLIND,
-        total_last_bet_to: BIG_BLIND,
-        last_bet_size: BIG_BLIND - SMALL_BLIND,
+        street_last_bet_to: bb,
+        total_last_bet_to: bb,
+        last_bet_size: bb - sb,
         last_bettor: 0,
-        street_committed: [BIG_BLIND, SMALL_BLIND], // pos 0 = BB, pos 1 = SB
-        total_committed: [BIG_BLIND, SMALL_BLIND],
+        street_committed: [bb, sb], // pos 0 = BB, pos 1 = SB
+        total_committed: [bb, sb],
         events: Vec::new(),
     };
     // Whether the other player has already acted on this street, so that a
@@ -113,6 +151,7 @@ pub fn parse_action(action: &str) -> Result<Parsed, String> {
             kind,
             pot_before: p.pot(),
             bet_before: p.street_last_bet_to,
+            committed_before: p.total_committed[actor] - p.street_committed[actor],
         };
         match c {
             b'k' => {
@@ -131,7 +170,7 @@ pub fn parse_action(action: &str) -> Result<Parsed, String> {
                 p.events.push(ev);
                 p.total_committed[actor] += p.street_last_bet_to - p.street_committed[actor];
                 p.street_committed[actor] = p.street_last_bet_to;
-                if p.total_last_bet_to == STACK_SIZE {
+                if p.total_last_bet_to == stakes.stack {
                     // Call of an all-in: optionally the slashes closing every
                     // pre-river street, then nothing else.
                     if i != bytes.len() {
@@ -183,8 +222,8 @@ pub fn parse_action(action: &str) -> Result<Parsed, String> {
                 // Legality (Slumbot's own rules): minimum is the last bet size,
                 // floored at the big blind, capped at the remaining stack; an
                 // all-in for less is always allowed.
-                let remaining = STACK_SIZE - p.total_last_bet_to;
-                let min_bet_size = p.last_bet_size.max(BIG_BLIND).min(remaining);
+                let remaining = stakes.stack - p.total_last_bet_to;
+                let min_bet_size = p.last_bet_size.max(stakes.big_blind).min(remaining);
                 if bet_size < min_bet_size {
                     return Err(format!("bet too small ({bet_size} < {min_bet_size})"));
                 }
@@ -267,10 +306,10 @@ mod tests {
         assert_eq!(
             p.events,
             vec![
-                Event { street: 0, pos: 1, kind: EventKind::BetTo(200), pot_before: 150, bet_before: 100 },
-                Event { street: 0, pos: 0, kind: EventKind::Call, pot_before: 300, bet_before: 200 },
-                Event { street: 1, pos: 0, kind: EventKind::Check, pot_before: 400, bet_before: 0 },
-                Event { street: 1, pos: 1, kind: EventKind::BetTo(400), pot_before: 400, bet_before: 0 },
+                Event { street: 0, pos: 1, kind: EventKind::BetTo(200), pot_before: 150, bet_before: 100, committed_before: 0 },
+                Event { street: 0, pos: 0, kind: EventKind::Call, pot_before: 300, bet_before: 200, committed_before: 0 },
+                Event { street: 1, pos: 0, kind: EventKind::Check, pot_before: 400, bet_before: 0, committed_before: 200 },
+                Event { street: 1, pos: 1, kind: EventKind::BetTo(400), pot_before: 400, bet_before: 0, committed_before: 200 },
             ]
         );
     }

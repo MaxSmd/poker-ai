@@ -11,7 +11,7 @@ use poker_core::state::{GameState, MAX_PLAYERS, NO_CARD};
 use super::{Bot, DecisionPath, DecisionTrace, HandState};
 use crate::games::blueprint::{BlueprintHoldem, BlueprintState};
 use crate::play::equity::equity_vs_range;
-use crate::play::protocol::{parse_action, EventKind, Parsed, BIG_BLIND, SMALL_BLIND, STACK_SIZE};
+use crate::play::protocol::{parse_action_at, EventKind, Parsed};
 use crate::play::tracker::{MapOutcome, RealMove};
 use super::hole_mask;
 use crate::resolving::belief_state::{combo_cards, combo_index, BeliefState, NUM_COMBOS};
@@ -64,8 +64,8 @@ impl Bot {
 
     /// Each abstract action at the mirror's node as a real move.
     fn abstract_moves(&self, hs: &HandState, parsed: &Parsed, acts: &[Action], facing: bool) -> Vec<RealMove> {
-        let real_min = parsed.last_bet_size.max(BIG_BLIND);
-        let remaining = STACK_SIZE - parsed.total_last_bet_to;
+        let real_min = parsed.last_bet_size.max(parsed.stakes.big_blind);
+        let remaining = parsed.stakes.stack - parsed.total_last_bet_to;
         acts.iter()
             .map(|&a| {
                 hs.hand.abstract_to_real(
@@ -96,12 +96,9 @@ impl Bot {
             ranges: resolve_beliefs(hs, &hs.ranges, board),
             hero_hole: hs.my_hole,
         };
+        let budget = if parsed.street == 1 { self.cfg.search_flop_ms } else { self.cfg.search_ms };
         let cfg = VectorSearchConfig {
-            time_limit: Some(std::time::Duration::from_millis(if parsed.street == 1 {
-                self.cfg.search_flop_ms
-            } else {
-                self.cfg.search_ms
-            })),
+            time_limit: Some(std::time::Duration::from_millis(budget.min(self.search_limit_ms.unwrap_or(u64::MAX)))),
             continuations: self.cfg.search_continuations,
             bias: self.cfg.search_bias,
             safe: self.cfg.search_safe,
@@ -168,7 +165,7 @@ impl Bot {
     /// range is frozen at the last node we could translate.  Never raises.
     fn decide_desynced(&mut self, hs: &mut HandState, parsed: &Parsed, board: &[u8]) -> RealMove {
         let me = hs.my_pos as usize;
-        let stack = STACK_SIZE - parsed.total_committed[me];
+        let stack = parsed.stack(me);
         let to_call = (parsed.street_last_bet_to - parsed.street_committed[me]).min(stack);
         if to_call == 0 {
             self.forced = None;
@@ -315,7 +312,7 @@ impl Bot {
     /// last action.
     fn reply_root(&self, hs: &HandState, action_str: &str, board: &[u8]) -> GameState {
         let last = action_str.rfind(['k', 'c', 'f', 'b']).expect("the opponent has acted");
-        let before = parse_action(&action_str[..last]).expect("a prefix of a legal hand is legal");
+        let before = parse_action_at(&action_str[..last], hs.stakes).expect("a prefix of a legal hand is legal");
         self.resolve_root(hs, &before, board, 1 - hs.my_seat)
     }
 
@@ -387,6 +384,7 @@ impl Bot {
             kind,
             parsed.pot() as f64,
             parsed.street_last_bet_to as f64,
+            self.is_exact_shove(parsed.stakes, parsed.total_committed[hs.my_pos as usize] - parsed.street_committed[hs.my_pos as usize], kind),
             &mut || xorshift_next_unit(&mut rng),
         );
         self.rng = rng;
@@ -418,17 +416,19 @@ impl Bot {
         holes[hs.my_seat] = hs.my_hole;
         holes[1 - hs.my_seat] = opp_cards;
 
-        let mut gs = GameState::new(2, BIG_BLIND, SMALL_BLIND, [STACK_SIZE; MAX_PLAYERS], holes, board5, 0);
+        let stakes = parsed.stakes;
+        let mut gs =
+            GameState::new(2, stakes.big_blind, stakes.small_blind, [stakes.stack; MAX_PLAYERS], holes, board5, 0);
         gs.street = parsed.street;
         for pos in 0..2usize {
             let seat = 1 - pos;
             gs.total_committed[seat] = parsed.total_committed[pos];
-            gs.stacks[seat] = STACK_SIZE - parsed.total_committed[pos];
+            gs.stacks[seat] = parsed.stack(pos);
             gs.street_bets[seat] = parsed.street_committed[pos];
         }
         gs.pot = parsed.pot();
         gs.current_bet = parsed.street_committed[0].max(parsed.street_committed[1]);
-        gs.min_raise = parsed.last_bet_size.max(BIG_BLIND);
+        gs.min_raise = parsed.last_bet_size.max(stakes.big_blind);
         gs.to_act = to_act as u8;
         gs.folded = 0;
         gs.allin = 0;

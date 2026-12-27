@@ -141,6 +141,7 @@ impl AbstractHand {
     ///
     /// `real_pot` / `real_bet` are the real pot and outstanding street bet
     /// level *before* the action (any chip unit — only fractions matter);
+    /// `shove` reads a bet as the abstract all-in whatever its fraction;
     /// `unit` draws uniform `[0,1)` samples for the randomized mapping.
     pub fn map_real(
         &self,
@@ -148,6 +149,7 @@ impl AbstractHand {
         kind: EventKind,
         real_pot: f64,
         real_bet: f64,
+        shove: bool,
         unit: &mut impl FnMut() -> f64,
     ) -> MapOutcome {
         let acts = self.actions(game);
@@ -167,6 +169,10 @@ impl AbstractHand {
                 .unwrap_or(MapOutcome::None),
             EventKind::Fold => position(&|a| matches!(a, Action::Fold)).unwrap_or(MapOutcome::None),
             EventKind::BetTo(to) => {
+                let all_in = acts.iter().position(|a| matches!(a, Action::AllIn));
+                if let Some(i) = all_in.filter(|_| shove) {
+                    return MapOutcome::Index(i as u8);
+                }
                 let x = (to as f64 - real_bet) / (real_pot + real_bet);
                 self.map_bet_fraction(game, &acts, x, unit)
             }
@@ -254,6 +260,14 @@ impl AbstractHand {
                 }
             }
             Action::Call => {
+                if facing_bet {
+                    RealMove::Call
+                } else {
+                    RealMove::Check
+                }
+            }
+            // The real bet is already all-in: there is nothing left to raise.
+            Action::Raise(_) if real_remaining == 0 => {
                 if facing_bet {
                     RealMove::Call
                 } else {
@@ -391,7 +405,7 @@ mod tests {
         // Fraction = (250 − 100) / (150 + 100) = 0.6.
         let acts = h.actions(&g);
         let mut low = || 0.0; // rng draw below any weight → lower bracket side
-        let m = h.map_real(&g, EventKind::BetTo(250), 150.0, 100.0, &mut low);
+        let m = h.map_real(&g, EventKind::BetTo(250), 150.0, 100.0, false, &mut low);
         let MapOutcome::Index(i) = m else { panic!("bet must map") };
         assert!(
             matches!(acts[i as usize], Action::Raise(_)),
@@ -401,13 +415,13 @@ mod tests {
 
         // A min-bet never maps to a passive action (the desync trap).
         let mut anyr = || 0.5;
-        let m = h.map_real(&g, EventKind::BetTo(200), 150.0, 100.0, &mut anyr);
+        let m = h.map_real(&g, EventKind::BetTo(200), 150.0, 100.0, false, &mut anyr);
         let MapOutcome::Index(i) = m else { panic!("min-bet must map") };
         assert!(matches!(acts[i as usize], Action::Raise(_) | Action::AllIn));
 
         // A shove maps to the all-in end of the menu.
         let mut hi = || 0.999;
-        let m = h.map_real(&g, EventKind::BetTo(20_000), 150.0, 100.0, &mut hi);
+        let m = h.map_real(&g, EventKind::BetTo(20_000), 150.0, 100.0, false, &mut hi);
         let MapOutcome::Index(i) = m else { panic!("shove must map") };
         assert!(matches!(acts[i as usize], Action::AllIn));
     }
@@ -428,7 +442,7 @@ mod tests {
             let real_to = 100.0 + frac * 250.0;
             for draw in [0.0, 0.5, 0.999_999] {
                 let mut unit = || draw;
-                let m = h.map_real(&g, EventKind::BetTo(real_to.round() as u32), 150.0, 100.0, &mut unit);
+                let m = h.map_real(&g, EventKind::BetTo(real_to.round() as u32), 150.0, 100.0, false, &mut unit);
                 assert_eq!(m, MapOutcome::Index(i as u8), "exact size at draw {draw}");
             }
         }
@@ -451,7 +465,7 @@ mod tests {
         let acts = h.actions(&g);
         assert!(acts.iter().all(|a| !matches!(a, Action::Raise(_))), "cap reached");
         let mut unit = || 0.5;
-        let m = h.map_real(&g, EventKind::BetTo(5_000), 3_000.0, 2_000.0, &mut unit);
+        let m = h.map_real(&g, EventKind::BetTo(5_000), 3_000.0, 2_000.0, false, &mut unit);
         let MapOutcome::Index(i) = m else { panic!("cap overflow maps to the passive close") };
         assert!(matches!(acts[i as usize], Action::Call | Action::AllIn));
     }

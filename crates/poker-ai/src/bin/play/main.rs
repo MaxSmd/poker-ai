@@ -368,6 +368,7 @@ fn bot_config(args: &[String]) -> BotConfig {
         search_continuations: strict_flag(args, "search-k").unwrap_or(4usize).clamp(1, 4),
         search_bias: strict_flag(args, "search-bias").unwrap_or(5.0),
         search_debug: args.iter().any(|a| a == "--search-debug"),
+        exact_shoves: false,
         seed: flag(args, "seed").unwrap_or(1),
     }
 }

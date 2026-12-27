@@ -2,7 +2,11 @@
 members = [
     "crates/poker-core",
     "crates/poker-ai",
+    "crates/chipzen",
 ]
+# A plain `cargo build` leaves out the Chipzen client, whose network
+# dependencies training and Slumbot matches do not need: `cargo build -p chipzen`.
+default-members = ["crates/poker-core", "crates/poker-ai"]
 resolver = "2"
 
 # Whole-program optimization across both crates: training visits 12-17% more

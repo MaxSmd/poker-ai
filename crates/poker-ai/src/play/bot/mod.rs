@@ -24,7 +24,7 @@ pub use river_check::{RiverCheck, RIVER_ARMS};
 
 use crate::games::blueprint::{BlueprintHoldem, BlueprintState};
 use crate::play::policy::CompactPolicy;
-use crate::play::protocol::{parse_action, Event, EventKind, Parsed};
+use crate::play::protocol::{parse_action_at, Event, EventKind, Parsed, Stakes};
 use crate::play::tracker::{AbstractHand, MapOutcome, RealMove};
 use crate::resolving::belief_state::{combo_cards, BeliefState, NUM_COMBOS};
 use crate::resolving::vector_cfr::subgame_info_key;
@@ -142,6 +142,13 @@ pub struct BotConfig {
     pub search_bias: f64,
     /// Print each search's root account (`VectorSearchConfig::debug`) to stderr.
     pub search_debug: bool,
+    /// Read a real shove as the abstract shove, whatever its size.  Off, it
+    /// maps by pot fraction like any bet, which at equal depths lands on the
+    /// all-in anyway.  On where the real stacks are not the blueprint's
+    /// ([`DepthBots`](crate::play::depths::DepthBots)): a shove for a little
+    /// less than the blueprint's stack would otherwise be read, some of the
+    /// time, as a raise we could still re-raise.
+    pub exact_shoves: bool,
     /// Seed for the agent's action sampling and bet-mapping randomization.
     pub seed: u64,
 }
@@ -169,6 +176,7 @@ impl Default for BotConfig {
             search_continuations: crate::resolving::vector_search::CONTINUATIONS,
             search_bias: 5.0,
             search_debug: false,
+            exact_shoves: false,
             seed: 1,
         }
     }
@@ -186,6 +194,8 @@ struct Reply {
 /// Per-hand state.
 #[derive(Clone)]
 pub struct HandState {
+    /// Blinds and effective stack, in the table's chips.
+    stakes: Stakes,
     /// Slumbot position (0 = big blind, 1 = small blind).
     my_pos: u8,
     /// Engine seat (0 = small blind / button, 1 = big blind) = `1 − my_pos`.
@@ -272,10 +282,10 @@ impl DecisionTrace {
 }
 
 impl HandState {
-    /// The AIVAT action-luck term for this hand in Slumbot chips (see
+    /// The AIVAT action-luck term for this hand in the table's chips (see
     /// `action_luck_bb`).  Adjusted winnings = raw − card luck − this.
     pub fn action_luck_chips(&self) -> f64 {
-        self.action_luck_bb * crate::play::protocol::BIG_BLIND as f64
+        self.action_luck_bb * self.stakes.big_blind as f64
     }
 }
 
@@ -292,6 +302,8 @@ pub struct Bot {
     /// Forced moves that matched none of the decision's root actions.
     forced_mismatches: u64,
     last_trace: Option<DecisionTrace>,
+    /// See [`Bot::limit_search`].
+    search_limit_ms: Option<u64>,
 }
 
 /// How often the agent's abstract mirror of the real hand broke down.
@@ -374,7 +386,14 @@ impl Bot {
             forced: None,
             forced_mismatches: 0,
             last_trace: None,
+            search_limit_ms: None,
         }
+    }
+
+    /// Cap every flop/turn search at `ms`, below its configured budget, for a
+    /// table with a shorter clock.  `None` lifts the cap.
+    pub fn limit_search(&mut self, ms: Option<u64>) {
+        self.search_limit_ms = ms;
     }
 
     /// The distribution behind the most recent decision (see [`DecisionTrace`]).
@@ -438,13 +457,21 @@ impl Bot {
         xorshift_next_unit(&mut self.rng)
     }
 
-    /// Begin a hand as `client_pos` (Slumbot convention) holding `hole`.
+    /// Begin a hand as `client_pos` (Slumbot convention) holding `hole`, at
+    /// Slumbot's stakes.
     pub fn start_hand(&mut self, client_pos: u8, hole: [u8; 2]) -> HandState {
+        self.start_hand_at(client_pos, hole, Stakes::SLUMBOT)
+    }
+
+    /// [`start_hand`](Self::start_hand) at any `stakes`.  The blueprint keeps
+    /// the depth it was trained at, so this plays well only near it.
+    pub fn start_hand_at(&mut self, client_pos: u8, hole: [u8; 2], stakes: Stakes) -> HandState {
         let my_seat = 1 - client_pos as usize;
         let mut ranges = [BeliefState::uniform(), BeliefState::uniform()];
         // The opponent can never hold our cards — filter them out up front.
         ranges[1 - my_seat].update(&hole_mask(hole));
         HandState {
+            stakes,
             my_pos: client_pos,
             my_seat,
             my_hole: hole,
@@ -464,7 +491,7 @@ impl Bot {
     /// engine encoding) and produce our next move as a wire increment
     /// (`"k" | "c" | "f" | "b<N>"`).  Call only when it is our turn.
     pub fn act(&mut self, hs: &mut HandState, action_str: &str, board: &[u8]) -> Result<String, String> {
-        let parsed = parse_action(action_str)?;
+        let parsed = parse_action_at(action_str, hs.stakes)?;
         self.sync(hs, &parsed, board);
 
         if parsed.next_pos != hs.my_pos as i8 {
@@ -567,6 +594,7 @@ impl Bot {
             ev.kind,
             ev.pot_before as f64,
             ev.bet_before as f64,
+            self.is_exact_shove(hs.stakes, ev.committed_before, ev.kind),
             &mut || xorshift_next_unit(&mut rng),
         );
         self.rng = rng;
@@ -583,6 +611,13 @@ impl Bot {
             // every resolve starts from are conditioned on a truncated history.
             self.tracking.unmapped_events += 1;
         }
+    }
+
+    /// Whether `kind` puts the actor's whole stack in and is to be read as the
+    /// abstract all-in ([`BotConfig::exact_shoves`]).  `committed_before` is
+    /// what the actor had put in on earlier streets.
+    fn is_exact_shove(&self, stakes: Stakes, committed_before: u32, kind: EventKind) -> bool {
+        self.cfg.exact_shoves && matches!(kind, EventKind::BetTo(to) if committed_before + to >= stakes.stack)
     }
 
     /// Bayes update of `seat`'s range from its observed abstract action at the

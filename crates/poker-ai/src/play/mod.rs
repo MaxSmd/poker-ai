@@ -15,11 +15,17 @@
 //! * [`bot`] — the decision engine: blueprint policy + Bayes range tracking +
 //!   full-range vectorized river re-solving
 //! * [`slumbot`] — the HTTP client
+//! * [`depths`] — one bot per trained stack depth, for tables where stacks and
+//!   blinds change
+//! * [`chipzen`] — Chipzen's view of a hand in the terms above (the network
+//!   side is the `chipzen` crate)
 //!
 //! The match runner lives in `bin/play/` (`play slumbot <hands>`).
 
 pub mod bot;
 pub mod cards;
+pub mod chipzen;
+pub mod depths;
 pub mod equity;
 pub mod luck;
 pub mod policy;
@@ -28,4 +34,6 @@ pub mod slumbot;
 pub mod tracker;
 
 pub use bot::{Bot, BotConfig, DecisionPath, DecisionTrace, HandState, RiverCheck, RIVER_ARMS};
+pub use depths::{DepthBots, DepthHand};
 pub use policy::CompactPolicy;
+pub use protocol::Stakes;

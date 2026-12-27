@@ -5,7 +5,7 @@
 //! (river / turn / flop / gadget carry) returning legal root actions.
 
 use super::*;
-use crate::play::protocol::{BIG_BLIND, STACK_SIZE};
+use crate::play::protocol::{parse_action, BIG_BLIND, STACK_SIZE};
 use crate::play::cards::parse_card;
 
 fn bot(resolve: bool) -> Bot {
@@ -282,6 +282,7 @@ fn resolve_bot(continuations: Vec<f64>) -> Bot {
             search_continuations: 4,
             search_bias: 5.0,
             search_debug: false,
+            exact_shoves: false,
             seed: 42,
         },
     )
@@ -653,4 +654,18 @@ fn the_safe_river_solve_gives_away_less_than_the_trusting_one() {
         assert!(solve.loss < 0.6 * trusting.loss, "{solve:?}, trusting {trusting:?}");
     }
     assert!(b.cfg.river_from_reply && b.cfg.river_gadget, "the check leaves the bot as it was");
+}
+
+/// Away from Slumbot's table a re-solve starts from the hand's own blinds
+/// and effective stack.
+#[test]
+fn a_resolve_root_carries_the_hands_stakes() {
+    let mut b = bot(true);
+    let stakes = Stakes { small_blind: 150, big_blind: 300, stack: 7_000 };
+    let hs = b.start_hand_at(0, [51, 38], stakes);
+    let parsed = parse_action_at("b700c/kk/kk/", stakes).unwrap();
+    let root = b.resolve_root(&hs, &parsed, &[2, 17, 30, 44, 7], hs.my_seat);
+    assert_eq!((root.big_blind, root.min_raise, root.pot), (300, 300, 1_400));
+    assert_eq!(root.stacks[..2], [6_300, 6_300]);
+    assert_eq!(root.total_committed[..2], [700, 700]);
 }

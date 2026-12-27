@@ -57,7 +57,7 @@ Solving at the table wins back some of what those two simplifications lose.
 | `resolving/vector_search/` | depth-limited search on flop and turn |
 | `resolving/blueprint_values.rs` | what each opponent hand is worth under the blueprint |
 | `evaluation/` | push/fold exploitability, best response to the blueprint, local best response to the live bot |
-| `play/` | the bot, bet translation, luck adjustment, the Slumbot client |
+| `play/` | the bot, bet translation, luck adjustment, the Slumbot client, several stack depths and Chipzen's rules |
 | `validation/` | reference implementations, never shipped |
 
 ## Card abstraction
