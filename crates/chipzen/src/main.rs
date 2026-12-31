@@ -9,6 +9,9 @@
 //!
 //!   --depths=DIR       trained depths, DIR/<N>bb/ (default data/depths)
 //!   --cap=P,F,T,R      raise caps of the training run (default 3,3,2,1)
+//!   --average=G        play the extra average with weight t^G of every depth
+//!                      (0 is the one train_depths.sh keeps) instead of the
+//!                      training run's own
 //!   --no-search        play flop and turn from the blueprint, without search
 //!   --max-matches=N    stop after N matches (default: run until stopped)
 //!   --log=PATH         append every match's messages as JSON lines
@@ -179,7 +182,7 @@ impl Bot for Player {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let flags = ["depths", "cap", "no-search", "max-matches", "log", "threads", "seed", "check"];
+    let flags = ["depths", "cap", "average", "no-search", "max-matches", "log", "threads", "seed", "check"];
     validate_flags(&args, 1, &flags, 0);
     let has = |name: &str| args.iter().any(|a| a == name);
     let threads = strict_flag(&args, "threads").unwrap_or(16);
@@ -193,8 +196,12 @@ fn main() {
         ..Default::default()
     };
     let caps = strict_flag(&args, "cap").unwrap_or(RaiseCaps([3, 3, 2, 1]));
-    println!("Loading depths from {} ...", dir.display());
-    let bots = DepthBots::load(&dir, caps, &cfg).unwrap_or_else(|e| fail(&e));
+    if has("--average") {
+        fail("--average needs a value, e.g. --average=0");
+    }
+    let average: Option<String> = strict_flag(&args, "average");
+    println!("Loading depths from {} (average {}) ...", dir.display(), average.as_deref().unwrap_or("of the run"));
+    let bots = DepthBots::load(&dir, caps, &cfg, average.as_deref()).unwrap_or_else(|e| fail(&e));
     println!("  {:?} bb, flop/turn search {}", bots.depths(), if cfg.search { "on" } else { "off" });
 
     let check = has("--check");

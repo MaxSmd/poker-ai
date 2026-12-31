@@ -344,6 +344,8 @@ fn whole_matches_with_river_solves_are_played_legally() {
 /// Matches with trained depths, searches included: the check to run on
 /// the real blueprints before a season.
 ///
+/// `CHIPZEN_AVERAGE=0` checks that extra average instead of the run's own.
+///
 /// `CHIPZEN_DEPTHS=data/depths cargo test --release -p poker-ai --lib trained_depths -- --ignored --nocapture`
 #[test]
 #[ignore = "needs CHIPZEN_DEPTHS=<directory of trained depths>"]
@@ -353,7 +355,9 @@ fn whole_matches_with_trained_depths() {
         return;
     };
     let cfg = BotConfig { search: true, search_ms: 60, search_flop_ms: 60, river_iters: 50, seed: 7, ..Default::default() };
-    let mut bots = DepthBots::load(std::path::Path::new(&dir), RaiseCaps([3, 3, 2, 1]), &cfg).unwrap();
+    let average = std::env::var("CHIPZEN_AVERAGE").ok();
+    let mut bots =
+        DepthBots::load(std::path::Path::new(&dir), RaiseCaps([3, 3, 2, 1]), &cfg, average.as_deref()).unwrap();
     println!("decisions by depth: {:?}", matches(&mut bots, 6, 0x5EA5));
     for (bb, bot) in bots.bots().filter(|(_, b)| b.lookup_counts().total() > 0) {
         println!("{bb:>3} bb: {}; {}", bot.lookup_counts(), bot.tracking_counts());

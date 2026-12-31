@@ -40,9 +40,10 @@ impl DepthBots {
     }
 
     /// Load every `DIR/<N>bb/blueprint_holdem.bin` (what
-    /// `scripts/train_depths.sh` writes).  The bucket maps are loaded once and
-    /// shared, so all depths must have been trained on the same files.
-    pub fn load(dir: &Path, caps: RaiseCaps, cfg: &BotConfig) -> Result<Self, String> {
+    /// `scripts/train_depths.sh` writes), or with `average` the extra average
+    /// of that γ from the same run.  The bucket maps are loaded once and shared,
+    /// so all depths must have been trained on the same files.
+    pub fn load(dir: &Path, caps: RaiseCaps, cfg: &BotConfig, average: Option<&str>) -> Result<Self, String> {
         let mut depths: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
             .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
             .filter_map(|entry| {
@@ -77,7 +78,7 @@ impl DepthBots {
             for (street, map) in maps.iter().enumerate() {
                 game = game.with_street_bucket(street, map.clone());
             }
-            let path = d.join("blueprint_holdem.bin");
+            let path = strategy_file(d, average)?;
             let policy = CompactPolicy::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let game = policy.bind(game).map_err(|e| format!("{}: {e}", path.display()))?;
             let cfg = BotConfig { exact_shoves: true, seed: cfg.seed.wrapping_add(i as u64 * 2), ..cfg.clone() };
@@ -127,9 +128,48 @@ impl DepthBots {
     }
 }
 
+/// The strategy file of one depth: the training run's own average, or the extra
+/// one with weight t^`average`.  Its name ends in the iteration it starts from,
+/// which differs by depth, so it is found by γ alone:
+/// `blueprint_holdem.avg-0-from-650000000.bin` is average `0`.
+fn strategy_file(dir: &Path, average: Option<&str>) -> Result<PathBuf, String> {
+    let Some(gamma) = average else { return Ok(dir.join("blueprint_holdem.bin")) };
+    let is_it = |name: &str| {
+        name.strip_prefix("blueprint_holdem.avg-")
+            .and_then(|n| n.strip_suffix(".bin"))
+            .is_some_and(|n| n.split("-from-").next() == Some(gamma))
+    };
+    let found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_it))
+        .collect();
+    match &found[..] {
+        [one] => Ok(one.clone()),
+        _ => Err(format!("{} files of average {gamma} in {}, need exactly one", found.len(), dir.display())),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_strategy_file_is_found_by_average() {
+        let dir = std::env::temp_dir().join(format!("poker_ai_averages_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["blueprint_holdem.bin", "blueprint_holdem.avg-0-from-650000000.bin", "blueprint_holdem.avg-0.5.bin"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let file = |average| strategy_file(&dir, average).map(|p| p.file_name().unwrap().to_str().unwrap().to_owned());
+        assert_eq!(file(None).unwrap(), "blueprint_holdem.bin");
+        assert_eq!(file(Some("0")).unwrap(), "blueprint_holdem.avg-0-from-650000000.bin");
+        assert_eq!(file(Some("0.5")).unwrap(), "blueprint_holdem.avg-0.5.bin");
+        assert!(file(Some("1")).is_err(), "no such average");
+        std::fs::write(dir.join("blueprint_holdem.avg-0-from-7.bin"), b"").unwrap();
+        assert!(file(Some("0")).is_err(), "two of them");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Bots without a blueprint (uniform) at `depths`.
     pub(crate) fn uniform_bots(depths: &[u32], cfg: &BotConfig) -> DepthBots {

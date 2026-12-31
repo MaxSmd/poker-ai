@@ -180,9 +180,14 @@ standing in for the rare lines.
 | 12 bb | never forgets | 0.193 | 0.109 | 0.037 | 0.011 |
 | 20 bb | never forgets | 0.455 | 0.273 | 0.075 | 0.027 |
 
-A production run is a mix of both, and which average wins there is unmeasured.
-`--also-average=1,0@1000000000` therefore keeps two more beside t², and
-`scripts/retrain.sh` compares the three.
+A production run is a mix of both. `--also-average=1,0@1000000000` therefore keeps two
+more beside t², and `scripts/retrain.sh` compares the three. For `data/bp_menu` (200 bb,
+10 billion iterations; `play expl --flops=32`, seeds 1 and 2, bb/hand):
+
+| | t² | t | uniform after 10% |
+|---|---|---|---|
+| Seed 1 | 7.1 | 6.5 | 6.0 |
+| Seed 2 | 6.9 | 6.3 | 5.8 |
 
 ## Training refinements
 

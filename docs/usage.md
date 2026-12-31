@@ -194,7 +194,9 @@ CHIPZEN_BOT_ID=... CHIPZEN_EXTBOT_TOKEN=... ./target/release/chipzen
 Each hand is played with the trained depth nearest to the shorter stack. Bets are
 translated in pot fractions as against Slumbot, and the river is solved at the real
 stacks. Flop and turn search is on, for at most half the match's clock. The bot must
-be connected when a match starts; the client reconnects by itself. The flags are in
+be connected when a match starts; the client reconnects by itself. Every depth is
+trained with [two averages](options.md#which-average-to-play), and `--average=0` plays the
+uniform one; `<N>bb/summary.txt` has the exploitability of both. The flags are in
 the header of [`main.rs`](../crates/chipzen/src/main.rs).
 
 `--check` does not test the play. For that, before a season, play whole matches
@@ -205,7 +207,7 @@ CHIPZEN_DEPTHS=$PWD/data/depths cargo test --release -p poker-ai --lib trained_d
 ```
 
 It fails on an illegal move or if a depth is played without its blueprint. It does
-not say how strong the bot is.
+not say how strong the bot is. `CHIPZEN_AVERAGE=0` checks the uniform average.
 
 ### Older strategy files
 
