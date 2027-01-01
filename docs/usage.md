@@ -193,8 +193,8 @@ CHIPZEN_BOT_ID=... CHIPZEN_EXTBOT_TOKEN=... ./target/release/chipzen
 
 Each hand is played with the trained depth nearest to the shorter stack. Bets are
 translated in pot fractions as against Slumbot, and the river is solved at the real
-stacks. Flop and turn search is on, for at most half the match's clock. The bot must
-be connected when a match starts; the client reconnects by itself. Every depth is
+stacks. Flop and turn search is on. A move takes at most about half the match's clock,
+and less when other matches are waiting for theirs. The bot must be connected when a match starts; the client reconnects by itself. Every depth is
 trained with [two averages](options.md#which-average-to-play), and `--average=0` plays the
 uniform one; `<N>bb/summary.txt` has the exploitability of both. The flags are in
 the header of [`main.rs`](../crates/chipzen/src/main.rs).

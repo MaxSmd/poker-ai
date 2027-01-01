@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::bot::{Bot, BotConfig, HandState};
 use super::policy::CompactPolicy;
@@ -104,10 +105,10 @@ impl DepthBots {
         (0..self.bots.len()).min_by(|&a, &b| gap(self.bots[a].0).total_cmp(&gap(self.bots[b].0))).expect("not empty")
     }
 
-    /// Cap every search at `ms` ([`Bot::limit_search`]).
-    pub fn limit_search(&mut self, ms: Option<u64>) {
+    /// Stop every search and re-solve after `limit` ([`Bot::limit_time`]).
+    pub fn limit_time(&mut self, limit: Option<Duration>) {
         for (_, bot) in &mut self.bots {
-            bot.limit_search(ms);
+            bot.limit_time(limit);
         }
     }
 
@@ -210,6 +211,19 @@ pub(crate) mod tests {
             let trace = bots.bots[0].1.last_trace().unwrap();
             assert_eq!(trace.moves.len(), 2, "{trace:?}");
         }
+    }
+
+    /// A million river iterations would take hours.
+    #[test]
+    fn a_time_limit_stops_the_river_solve() {
+        let cfg = BotConfig { river_iters: 1_000_000, river_cap: 1, ..Default::default() };
+        let stakes = Stakes { small_blind: 50, big_blind: 100, stack: 5_000 };
+        let mut bots = uniform_bots(&[50], &cfg);
+        bots.limit_time(Some(Duration::from_millis(50)));
+        let mut hand = bots.start_hand(0, [51, 38], stakes);
+        let start = std::time::Instant::now();
+        bots.act(&mut hand, "b300c/kk/kb400c/", &[2, 17, 30, 44, 7]).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
     }
 
     /// Only ratios matter: the same hand with every chip count doubled gets

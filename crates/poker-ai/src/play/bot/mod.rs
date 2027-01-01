@@ -22,6 +22,8 @@ mod tests;
 
 pub use river_check::{RiverCheck, RIVER_ARMS};
 
+use std::time::Duration;
+
 use crate::games::blueprint::{BlueprintHoldem, BlueprintState};
 use crate::play::policy::CompactPolicy;
 use crate::play::protocol::{parse_action_at, Event, EventKind, Parsed, Stakes};
@@ -302,8 +304,8 @@ pub struct Bot {
     /// Forced moves that matched none of the decision's root actions.
     forced_mismatches: u64,
     last_trace: Option<DecisionTrace>,
-    /// See [`Bot::limit_search`].
-    search_limit_ms: Option<u64>,
+    /// See [`Bot::limit_time`].
+    time_limit: Option<Duration>,
 }
 
 /// How often the agent's abstract mirror of the real hand broke down.
@@ -386,14 +388,15 @@ impl Bot {
             forced: None,
             forced_mismatches: 0,
             last_trace: None,
-            search_limit_ms: None,
+            time_limit: None,
         }
     }
 
-    /// Cap every flop/turn search at `ms`, below its configured budget, for a
-    /// table with a shorter clock.  `None` lifts the cap.
-    pub fn limit_search(&mut self, ms: Option<u64>) {
-        self.search_limit_ms = ms;
+    /// Stop every search and re-solve after `limit`, even short of its
+    /// configured budget, for a table with a shorter clock.  `None` lifts the
+    /// limit: a re-solve then always runs all its iterations.
+    pub fn limit_time(&mut self, limit: Option<Duration>) {
+        self.time_limit = limit;
     }
 
     /// The distribution behind the most recent decision (see [`DecisionTrace`]).

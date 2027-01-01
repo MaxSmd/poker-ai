@@ -24,7 +24,9 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use chipzen_bot::{
     run_conformance_checks, run_external_cli, Action, Bot, ConformanceSeverity, GameState, RunConformanceOptions,
@@ -44,7 +46,41 @@ const DEFAULT_CLOCK_MS: u64 = 5_000;
 /// and two searches at once would each take longer than one after the other.
 struct Shared {
     bots: Mutex<DepthBots>,
+    /// Matches with a decision due: thinking, or waiting for `bots`.
+    due: AtomicU32,
     log: Option<Mutex<std::fs::File>>,
+}
+
+impl Shared {
+    fn new(bots: DepthBots, log: Option<Mutex<std::fs::File>>) -> Self {
+        Self { bots: Mutex::new(bots), due: AtomicU32::new(0), log }
+    }
+}
+
+/// Counts one decision as due until dropped.
+struct Due<'a>(&'a AtomicU32);
+
+impl<'a> Due<'a> {
+    fn new(due: &'a AtomicU32) -> Self {
+        due.fetch_add(1, Ordering::SeqCst);
+        Self(due)
+    }
+}
+
+impl Drop for Due<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// How long to think about a decision that already waited for `waited`, with
+/// `due` of them (this one included) to finish one after the other.  Thinking
+/// ends at 70% of the clock for all of them; the rest is for the network and the
+/// work around a search.  Never more than half the clock, and never less than a
+/// twentieth: a solve cut off at once would play almost at random.
+fn time_to_think(clock: Duration, waited: Duration, due: u32) -> Duration {
+    let left = (clock * 7 / 10).saturating_sub(waited);
+    (left / due.max(1)).clamp(clock / 20, clock / 2)
 }
 
 /// One match.
@@ -74,6 +110,9 @@ impl Player {
     }
 
     fn answer(&mut self, state: &GameState) -> Result<Answer, String> {
+        let asked = Instant::now();
+        let shared = self.shared.clone();
+        let _due = Due::new(&shared.due);
         let turn = turn(state)?;
         let Some(spot) = turn.spot()? else {
             return Ok(turn.nothing_at_stake());
@@ -87,9 +126,8 @@ impl Player {
         // A panic in an earlier turn poisons the lock but leaves the bots
         // usable: the hand it broke is dropped below.
         let mut bots = self.shared.bots.lock().unwrap_or_else(|e| e.into_inner());
-        // At most half the clock per search: the river solve, the network and
-        // another match in progress need the rest.
-        bots.limit_search(Some(self.clock_ms / 2));
+        let clock = Duration::from_millis(self.clock_ms);
+        bots.limit_time(Some(time_to_think(clock, asked.elapsed(), shared.due.load(Ordering::SeqCst))));
 
         // Go on with the hand only if it continues what we last said.  The
         // server plays for a bot that is late or away; then the hand is read
@@ -210,7 +248,7 @@ fn main() {
         let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
         Mutex::new(file.unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", path.display()))))
     });
-    let shared = Arc::new(Shared { bots: Mutex::new(bots), log });
+    let shared = Arc::new(Shared::new(bots, log));
 
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("a runtime");
     if check {

@@ -12,7 +12,7 @@ fn player() -> Player {
             (bb, poker_ai::play::Bot::new(game, CompactPolicy::from_entries(vec![]), cfg))
         })
         .into();
-    Player::new(Arc::new(Shared { bots: Mutex::new(DepthBots::new(bots)), log: None }))
+    Player::new(Arc::new(Shared::new(DepthBots::new(bots), None)))
 }
 
 /// A `turn_request` as the server sends it, through the SDK's own parser.
@@ -38,6 +38,25 @@ fn act(seat: u8, action: &str, amount: u32, phase: &str) -> Value {
 fn passes_the_sdks_offline_checks() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     assert!(runtime.block_on(conformance(player())));
+}
+
+/// Decisions that come due together are all done by 70% of the clock.
+#[test]
+fn matches_share_the_clock() {
+    let ms = Duration::from_millis;
+    assert_eq!(time_to_think(ms(5_000), ms(0), 1), ms(2_500));
+    let mut waited = ms(0);
+    for due in [3, 2, 1] {
+        waited += time_to_think(ms(5_000), waited, due);
+    }
+    assert!(waited > ms(3_490) && waited <= ms(3_500), "{waited:?}");
+    assert_eq!(time_to_think(ms(5_000), ms(4_000), 1), ms(250));
+
+    let p = player();
+    let due = Due::new(&p.shared.due);
+    assert_eq!(p.shared.due.load(Ordering::SeqCst), 1);
+    drop(due);
+    assert_eq!(p.shared.due.load(Ordering::SeqCst), 0);
 }
 
 #[test]

@@ -5,6 +5,8 @@
 //! state (river, and postflop spots the abstraction lost track of), and the
 //! **desynced** fallback for the rest.
 
+use std::time::{Duration, Instant};
+
 use poker_core::action::Action;
 use poker_core::state::{GameState, MAX_PLAYERS, NO_CARD};
 
@@ -98,7 +100,7 @@ impl Bot {
         };
         let budget = if parsed.street == 1 { self.cfg.search_flop_ms } else { self.cfg.search_ms };
         let cfg = VectorSearchConfig {
-            time_limit: Some(std::time::Duration::from_millis(budget.min(self.search_limit_ms.unwrap_or(u64::MAX)))),
+            time_limit: Some(Duration::from_millis(budget).min(self.time_limit.unwrap_or(Duration::MAX))),
             continuations: self.cfg.search_continuations,
             bias: self.cfg.search_bias,
             safe: self.cfg.search_safe,
@@ -246,6 +248,7 @@ impl Bot {
     /// normal raise punishes, and a solve that trusted its betting range
     /// raised 40% of the time where Slumbot raises 15%.
     pub(super) fn solve(&self, hs: &mut HandState, here: &GameState, action_str: &str, board: &[u8]) -> VectorCfr {
+        let start = Instant::now();
         let river = board.len() == 5;
         let reply = hs.reply.clone().filter(|_| river && self.cfg.river_from_reply);
         let (cfg, iters) = self.resolve_config(board.len());
@@ -278,7 +281,17 @@ impl Bot {
         if let Some(cfvs) = carried.or_else(blueprint) {
             solver = solver.with_opponent_gadget(cfvs);
         }
-        solver.run(iters);
+        match self.time_limit {
+            None => solver.run(iters),
+            // Two at a time: one update for each player.
+            Some(limit) => {
+                let mut done = 0;
+                while done < iters && (done == 0 || start.elapsed() < limit) {
+                    solver.run(2);
+                    done += 2;
+                }
+            }
+        }
         if !solver.decision_path().is_empty() {
             // The solve's own account of the action replaces the blueprint's.
             hs.ranges[1 - hs.my_seat] = BeliefState::from_weights(&solver.opponent_range());
